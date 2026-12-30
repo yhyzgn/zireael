@@ -1,0 +1,164 @@
+<p align="center">
+  <img src="res/starrift.svg" width="108" height="108" alt="StarRift — Wormhole Spacetime Rift Emblem">
+</p>
+
+<h1 align="center">StarRift · 星隙</h1>
+
+<p align="center">
+  <strong>Fold the distance between desktops.</strong><br/>
+  Pure-Rust, GPU-native, end-to-end encrypted remote desktop — zero WebView, zero Electron, zero Flutter.
+</p>
+
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
+  <img src="res/starrift-banner.svg" width="100%" alt="StarRift Concept Diagram — Animated Wormhole Remote Desktop">
+</p>
+
+---
+
+**StarRift** is an independent, open-source remote desktop suite written in pure Rust (`AGPL-3.0-only`). Built on Zed's **GPUI** GPU-accelerated rendering engine, **Wayland Desktop Portal v2**, direct **`libpipewire-0.3`** capture, a dual-mode **OpenH264 + 4K bit-exact lossless** media pipeline, and **X25519 / HKDF-SHA256 / ChaCha20-Poly1305 / Ed25519** mutual identity pinning, StarRift delivers ultra-low-latency desktop control with strict host-side security boundaries.
+
+> Who can connect, what they can do, and when access ends — always stays in the device owner's hands.
+
+## Dual-Mode Adaptive Media Pipeline
+
+<p align="center">
+  <img src="res/starrift-pipeline.svg" width="100%" alt="StarRift Dual-Mode Media Pipeline">
+</p>
+
+## Deployment Architecture
+
+StarRift supports both **zero-server LAN direct connections** (`TCP :21199`) and **self-hosted relay deployment** using our pure-Rust `starrift-relay` (`~2.2 MB` single binary, 100% wire-compatible with `hbbs`/`hbbr` 1.1.16, zero artificial bandwidth throttling).
+
+```mermaid
+flowchart LR
+    subgraph ClientSide["Controller (Linux / Windows / macOS)"]
+        UI["starrift (GPUI Native)"]
+        CLI["starrift-cli"]
+    end
+
+    subgraph RelayNode["Self-Hosted Relay Server (Docker / Bare Metal)"]
+        RS["starrift-relay (~2.2 MB Rust)\nUDP/TCP 21116 Rendezvous\nTCP 21115 Online Check\nTCP 21117 Zero-Throttle Relay"]
+    end
+
+    subgraph HostSide["Host Machine (Wayland Portal v2 + PipeWire)"]
+        HE["Host Engine & Policy Guard\n(UA-01/UA-02 · 0600 Store)"]
+        PC["Multi-Monitor Privacy Curtain\n+ Idle Inhibit + DPMS"]
+        PW["libpipewire-0.3 Capture\nOpenH264 + exact_tiles_v1"]
+        FS["Whitelisted FileOnly\n& Clipboard Guard"]
+    end
+
+    UI <-->|"LAN Direct TCP :21199\n(X25519 + ChaCha20-Poly1305)"| HE
+    UI <-->|"Rendezvous + Relay\n(21115-21117)"| RS
+    CLI <-->|"Headless / CI E2E"| RS
+    RS <-->|"E2E Encrypted Stream\n(Relay sees ciphertext only)"| HE
+    HE --- PC
+    HE --- PW
+    HE --- FS
+```
+
+## Zero-Trust Session Handshake & Security Flow
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Controller (starrift)
+    participant R as starrift-relay (optional)
+    participant H as Host (starrift / starrift-cli)
+
+    C->>R: RequestRelay (Device ID + Access Key)
+    R-->>H: Relay Pairing (Ciphertext Pipe)
+    C<-->H: X25519 Ephemeral Key Exchange + Ed25519 Mutual Identity Pin
+    C->>H: SessionAuth (Temp Password / Fixed Password / FileOnly flag)
+    H->>H: Verify Auth (Lockout Guard) + UA-01/UA-02 Capability Intersection
+    H->>H: Enter HostSessionGuard (IdleInhibit + Privacy Curtain / Mute)
+    H-->>C: HostReady (Multi-Monitor Descriptors + Effective Permissions)
+    loop Active Session
+        H-->>C: OpenH264 P-Frame (Motion) / exact_tiles_v1 4K Lossless (Still)
+        C->>H: Pointer / Keyboard / Wheel / Clipboard / FileOnly / HostAction
+    end
+    Note over H: On Disconnect or Live Revoke: Restore Curtain, Audio & Power Policy
+```
+
+## Key Features
+
+- **GPU-Native UI (GPUI + Liora)**: Hardware-accelerated native desktop client (Vulkan/Wayland on Linux, DirectX/Win32 on Windows, Metal/Cocoa on macOS) with Light / Dark / System themes, system tray resident mode, and `--minimized` login autostart.
+- **Dual-Mode 4K Media Pipeline**: Smooth low-latency OpenH264 P-frame streaming during motion, seamlessly settling to bit-exact 4K lossless (`exact_tiles_v1`) when still.
+- **Wayland-First Capture & Exclusive Input**: Direct `libpipewire-0.3` multi-monitor capture without GStreamer, XDG Desktop Portal `RemoteDesktop` v2 persistent restore-token rotation, and native Wayland shortcut inhibition + pointer confinement (`Right Ctrl` instant release).
+- **Zero-Trust Security & Access Control**:
+  - 9-digit Device ID + rotating Temporary Password or salted Fixed Password (with 5-attempt lockout).
+  - Mutual Ed25519 identity pinning, fail-closed `0600` policy store, live mid-session revocation, and path-traversal / symlink-escape guarded `FileOnly` file transfer.
+- **Privacy Screen & Host Guard**:
+  - Fullscreen multi-monitor **Privacy Curtain** (built-in dark shield, managed wallpaper library with SHA-256 deduplication & lightbox preview, live clock, and `Esc` / Fixed / Independent password unlock) or OS hardware DPMS blanking.
+  - Automatic OS idle/sleep inhibition while controlled, optional audio mute on connect, and lock-on-disconnect.
+- **Pure-Rust Zero-Throttling Relay Server (`starrift-relay`)**: Single `~2.2 MB` binary replacing `hbbs` + `hbbr` + `s6` + `SQLite` with 100% `hbbs`/`hbbr` 1.1.16 wire compatibility (`779 MB/s` / `p50 1.9ms` 4K relay throughput in local benchmarks vs `16.2 MB/s` / `104ms` upstream `hbbr`).
+
+## Cross-Platform Support
+
+| Capability | Linux (Wayland / X11) | Windows | macOS |
+| :--- | :---: | :---: | :---: |
+| Controller (Connect, Render, Input, Multi-Monitor, Tray, Device Book) | Full | Cross-checked (`x86_64`) | Adapted (pending macOS build) |
+| Encrypted Bidirectional File Transfer (`FileOnly` Host & Controller) | Full | Cross-checked | Adapted |
+| Bidirectional Text Clipboard Sync | `wl-clipboard` / `xclip` | PowerShell UTF-8 | `pbpaste` / `pbcopy` |
+| Privacy Curtain, Idle Inhibit, Lock Screen, Autostart | Full | Implemented | Implemented |
+| Host Screen Capture & Input Injection | **Full (Portal v2 + PipeWire)** | Planned (DXGI) | Planned (ScreenCaptureKit) |
+
+## Quick Start
+
+### Linux (Build & Install)
+
+```bash
+# Run full workspace tests (59 unit & integration tests, warnings = deny)
+cargo test --workspace
+
+# Build release binaries and install to ~/.local/bin + desktop app menu (.desktop + SVG icon)
+./scripts/install-linux.sh
+
+# Launch the native desktop client (set SR_TIMING=1 for per-frame latency telemetry)
+starrift
+
+# Build Linux x86_64 tarball -> dist/starrift-linux-x86_64.tar.gz
+./scripts/package-linux.sh
+
+# Cross-compile Windows x86_64 CLI -> dist/windows/starrift-cli.exe
+./scripts/build-windows.sh
+```
+
+### Self-Hosted Relay Server (`starrift-relay`)
+
+```bash
+# Run directly
+starrift-relay --advertise-relay <server-ip>:21117 --key <your-shared-key>
+
+# Or deploy via Docker Compose
+SR_ADVERTISE_RELAY=<server-ip>:21117 SR_RELAY_KEY=<your-shared-key> \
+  docker compose -f docs/starrift/compose.starrift-relay.yaml up -d --build
+```
+
+## Workspace Architecture
+
+9-crate pure-Rust workspace (`warnings = "deny"`, `unsafe_code = "forbid"` in all crates except the minimal `sr-wayland-grab` FFI bridge):
+
+- `crates/sr-gpui` — Native desktop client (`starrift`): GPUI workbench, LAN direct & relay connect, device book, `FileOnly` transfer, privacy curtain, tray resident runtime, and Stage Control Center.
+- `crates/sr-cli` — Headless CLI (`starrift-cli`) for hosting, connecting, profile import, policy control, and automated E2E benchmarks.
+- `crates/sr-relay-server` — Pure-Rust rendezvous + relay server (`starrift-relay`), wire-compatible with `hbbs`/`hbbr` 1.1.16.
+- `crates/sr-access` — Capability intersection (`UA-01`/`UA-02`), fail-closed `0600` policy persistence, auth lockout, and `files_guard` whitelist path containment.
+- `crates/sr-media` — Dual-mode OpenH264 P-frame + `exact_tiles_v1` 4K lossless codec and session wire protocol.
+- `crates/sr-relay` — Rendezvous client + `X25519` / `HKDF-SHA256` / `ChaCha20-Poly1305` / `Ed25519` pinned encrypted channel.
+- `crates/sr-wayland` — Pure `zbus` XDG Desktop Portal `RemoteDesktop` v2 multi-monitor token persistence/rotation and input injection.
+- `crates/sr-wayland-grab` — Isolated Wayland shortcut-inhibit, pointer-confine, and Right-Ctrl release bridge.
+- `crates/sr-capture` — Direct `libpipewire-0.3` single-connection multi-monitor drop-stale capture with parallel BGRx→RGB24 normalization.
+
+## Documentation
+
+- [Product & Technical Design (zh-CN)](docs/starrift/README.md)
+- [Engineering Progress](docs/starrift/PROGRESS.md)
+- [Acceptance Checklist](docs/starrift/ACCEPTANCE-2026-12-29.zh-CN.csv)
+- [Liora UI Performance & Upstream Issue Notes](docs/starrift/LIORA-PERF-NOTES.md)
+
+## License
+
+Licensed under [AGPL-3.0-only](LICENCE). StarRift is an independently developed and maintained open-source project.

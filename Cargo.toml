@@ -1,0 +1,48 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/sr-access",
+    "crates/sr-media",
+    "crates/sr-relay",
+    "crates/sr-relay-server",
+    "crates/sr-wayland",
+    "crates/sr-wayland-grab",
+    "crates/sr-capture",
+    "crates/sr-cli",
+    "crates/sr-gpui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+rust-version = "1.80"
+
+[workspace.dependencies]
+anyhow = "1.0"
+bytes = "1.11"
+clap = { version = "4.6", features = ["derive"] }
+ed25519-dalek = { version = "2.2", features = ["rand_core"] }
+futures-lite = "2"
+hex = "0.4"
+jpeg-encoder = "0.6"
+openh264 = "0.9"
+pipewire = "0.10"
+rand = "0.8"
+ring = "0.17"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "2.0"
+tokio = { version = "1.44", features = ["macros", "net", "io-util", "rt-multi-thread", "sync", "time"] }
+uuid = { version = "1.16", features = ["v4"] }
+zbus = { version = "5.16", default-features = false, features = ["tokio"] }
+zstd = "0.13"
+zune-jpeg = "0.4"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+warnings = "deny"
+
+[patch.crates-io]
+gpui = { git = "https://github.com/yhyzgn/liora", rev = "743b465820bdfbea7a8105c98ef3dce9d12f01b6" }

@@ -1,0 +1,52 @@
+[package]
+name = "sr-gpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "starrift"
+path = "src/main.rs"
+
+[features]
+default = ["h264"]
+h264 = ["sr-media/h264"]
+
+[dependencies]
+anyhow.workspace = true
+async-channel = "2"
+ed25519-dalek.workspace = true
+gpui = { version = "0.2.2", default-features = false }
+gpui_platform = { git = "https://github.com/yhyzgn/liora", rev = "743b465820bdfbea7a8105c98ef3dce9d12f01b6", default-features = false }
+hex.workspace = true
+image = { version = "0.25", default-features = false }
+sr-access = { path = "../sr-access" }
+sr-media = { path = "../sr-media", default-features = false }
+sr-relay = { path = "../sr-relay" }
+liora-components = { git = "https://github.com/yhyzgn/liora", tag = "v0.7.0" }
+liora-core = { git = "https://github.com/yhyzgn/liora", tag = "v0.7.0" }
+liora-icons = { git = "https://github.com/yhyzgn/liora", tag = "v0.7.0" }
+liora-icons-lucide = { git = "https://github.com/yhyzgn/liora", tag = "v0.7.0" }
+liora-theme = { git = "https://github.com/yhyzgn/liora", tag = "v0.7.0" }
+liora-tray = { git = "https://github.com/yhyzgn/liora", tag = "v0.7.0" }
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+smallvec = "1.13"
+tokio.workspace = true
+uuid.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui = { version = "0.2.2", default-features = false, features = ["wayland", "x11", "font-kit"] }
+gpui_platform = { git = "https://github.com/yhyzgn/liora", rev = "743b465820bdfbea7a8105c98ef3dce9d12f01b6", default-features = false, features = ["wayland", "x11", "font-kit"] }
+sr-capture = { path = "../sr-capture" }
+sr-wayland = { path = "../sr-wayland" }
+sr-wayland-grab = { path = "../sr-wayland-grab" }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+gpui = { version = "0.2.2" }
+gpui_platform = { git = "https://github.com/yhyzgn/liora", rev = "743b465820bdfbea7a8105c98ef3dce9d12f01b6" }
+
+[lints]
+workspace = true

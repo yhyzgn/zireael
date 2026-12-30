@@ -1,0 +1,15 @@
+# Rust build artifacts & release packages
+/target
+/dist
+
+# Local editor & OS metadata
+.vscode
+.idea
+.DS_Store
+.env
+*.bak
+*.cache
+__pycache__/
+
+# Local git worktrees
+.worktrees/
