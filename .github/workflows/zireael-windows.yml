@@ -9,10 +9,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        uses: actions/checkout@v4
 
       - name: Setup Rust (MSVC)
-        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: stable
           targets: x86_64-pc-windows-msvc
@@ -32,7 +32,7 @@ jobs:
           Compress-Archive -Path dist-win\* -DestinationPath zireael-windows-x64.zip
 
       - name: Upload artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4463f47e76e6d2 # v4
+        uses: actions/upload-artifact@v4
         with:
           name: zireael-windows-x64
           path: zireael-windows-x64.zip
