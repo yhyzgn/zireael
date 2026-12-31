@@ -190,7 +190,16 @@ pub struct ZireaelApp {
     pub(super) sw_auto_start_login: Entity<Switch>,
     pub(super) sw_lan_discovery: Entity<Switch>,
     pub(super) sw_lan_discoverable: Entity<Switch>,
+    pub(super) sw_auto_lan_direct: Entity<Switch>,
+    pub(super) sw_allow_terminal: Entity<Switch>,
+    pub(super) sw_allow_port_forward: Entity<Switch>,
     pub(super) sw_trace_logging: Entity<Switch>,
+    pub(super) term_cmd_input: Entity<Input>,
+    pub(super) pf_local_input: Entity<Input>,
+    pub(super) pf_remote_input: Entity<Input>,
+    pub(super) term_open: bool,
+    pub(super) term_output: String,
+    pub(super) active_forwards: Vec<(u16, u16)>,
 
     // Host & online presence state
     pub(super) status: Option<HostStatusSnapshot>,
@@ -732,13 +741,91 @@ impl ZireaelApp {
                     if checked {
                         "已允许本机被同网段飞燕客户端发现（仅开启被控时响应）"
                     } else {
-                        "已关闭局域网被动发现（本机将保持隐身，仅支持直连 IP 或识别码）"
+                        "已关闭局域网被动发现（本机将保持隐身，仅经服务器连接）"
                     },
                     cx,
                 );
             },
             cx,
         );
+        let sw_auto_lan_direct = make_switch(
+            "sw-auto-lan-direct",
+            settings.auto_lan_direct,
+            weak.clone(),
+            |this, checked, cx| {
+                this.settings.auto_lan_direct = checked;
+                this.persist_settings_and_sync(cx);
+                this.notify_info(
+                    if checked {
+                        "已开启同局域网自动直连加速（Happy-Eyeballs 竞速，0跳低延迟）"
+                    } else {
+                        "已关闭同局域网自动直连（全部流量统一经自建中继转发）"
+                    },
+                    cx,
+                );
+            },
+            cx,
+        );
+        let sw_allow_terminal = make_switch(
+            "sw-allow-terminal",
+            settings.allow_terminal,
+            weak.clone(),
+            |this, checked, cx| {
+                this.settings.allow_terminal = checked;
+                this.persist_settings_and_sync(cx);
+                this.notify_info(
+                    if checked {
+                        "已允许已授权会话开启零 SSH 远程终端"
+                    } else {
+                        "已禁用远程终端权限"
+                    },
+                    cx,
+                );
+            },
+            cx,
+        );
+        let sw_allow_port_forward = make_switch(
+            "sw-allow-port-forward",
+            settings.allow_port_forward,
+            weak.clone(),
+            |this, checked, cx| {
+                this.settings.allow_port_forward = checked;
+                this.persist_settings_and_sync(cx);
+                this.notify_info(
+                    if checked {
+                        "已允许已授权会话开启加密端口转发（仅限 127.0.0.1 回环目标）"
+                    } else {
+                        "已关闭加密端口转发权限（Fail-Closed）"
+                    },
+                    cx,
+                );
+            },
+            cx,
+        );
+        let weak_term = weak.clone();
+        let term_cmd_input = cx.new(|cx| {
+            Input::new("", cx)
+                .id("viewer-term-cmd")
+                .placeholder("输入远端命令并回车，如 uname -a")
+                .on_enter(move |_input, _val, window, cx| {
+                    let weak = weak_term.clone();
+                    window.defer(cx, move |_w, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.send_terminal_command(cx);
+                        });
+                    });
+                })
+        });
+        let pf_local_input = cx.new(|cx| {
+            Input::new("", cx)
+                .id("viewer-pf-local")
+                .placeholder("本地端口如 18080")
+        });
+        let pf_remote_input = cx.new(|cx| {
+            Input::new("", cx)
+                .id("viewer-pf-remote")
+                .placeholder("远端端口如 8080")
+        });
         let sw_tray_resident = make_switch(
             "sw-tray-resident",
             settings.tray_resident,
@@ -948,7 +1035,16 @@ impl ZireaelApp {
             sw_auto_start_login,
             sw_lan_discovery,
             sw_lan_discoverable,
+            sw_auto_lan_direct,
+            sw_allow_terminal,
+            sw_allow_port_forward,
             sw_trace_logging,
+            term_cmd_input,
+            pf_local_input,
+            pf_remote_input,
+            term_open: false,
+            term_output: String::new(),
+            active_forwards: Vec::new(),
             status: None,
             online_map: HashMap::new(),
             online_checking: false,
@@ -1162,6 +1258,12 @@ impl ZireaelApp {
             .update(cx, |sw, cx| sw.set_checked(s.lan_discovery_enabled, cx));
         self.sw_lan_discoverable
             .update(cx, |sw, cx| sw.set_checked(s.lan_discoverable, cx));
+        self.sw_auto_lan_direct
+            .update(cx, |sw, cx| sw.set_checked(s.auto_lan_direct, cx));
+        self.sw_allow_terminal
+            .update(cx, |sw, cx| sw.set_checked(s.allow_terminal, cx));
+        self.sw_allow_port_forward
+            .update(cx, |sw, cx| sw.set_checked(s.allow_port_forward, cx));
         self.lan_discoverable
             .store(s.lan_discoverable, Ordering::Relaxed);
         self.sw_trace_logging
@@ -1625,6 +1727,9 @@ impl ZireaelApp {
         self.last_target = Some(target.clone());
         self.viewer_disconnected = false;
         self.control_center_open = false;
+        self.term_open = false;
+        self.term_output.clear();
+        self.active_forwards.clear();
         self.screen = ScreenMode::Viewer;
         self.streams.clear();
         self.active_stream_index = 0;
@@ -1661,6 +1766,8 @@ impl ZireaelApp {
             &self.tokio,
             target,
             self.settings.to_policy_toggles(),
+            self.settings.device_id.clone(),
+            self.settings.auto_lan_direct,
             self.mailbox.clone(),
             self.wake_tx.clone(),
         );
@@ -1681,6 +1788,9 @@ impl ZireaelApp {
         self.sync_grab_hardware();
         self.viewer_disconnected = false;
         self.control_center_open = false;
+        self.term_open = false;
+        self.term_output.clear();
+        self.active_forwards.clear();
         if window.is_fullscreen() {
             window.toggle_fullscreen();
         }
@@ -1709,6 +1819,8 @@ impl ZireaelApp {
             &self.tokio,
             target,
             self.settings.to_policy_toggles(),
+            self.settings.device_id.clone(),
+            self.settings.auto_lan_direct,
             self.file_mailbox.clone(),
             self.wake_tx.clone(),
         );
@@ -1721,6 +1833,86 @@ impl ZireaelApp {
             s.stop();
         }
         self.remote_files.clear();
+    }
+
+    pub(super) fn toggle_remote_terminal(&mut self, cx: &mut Context<Self>) {
+        if self.term_open {
+            if let Some(s) = &self.session {
+                s.send(EngineCommand::TerminalClose { session_id: 1 });
+            }
+            self.term_open = false;
+            cx.notify();
+            return;
+        }
+        if let Some(s) = &self.session {
+            self.term_open = true;
+            s.send(EngineCommand::TerminalOpen {
+                session_id: 1,
+                cols: 120,
+                rows: 30,
+            });
+            self.show_stage_toast(false, "正在开启零 SSH 加密终端...", cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn send_terminal_command(&mut self, cx: &mut Context<Self>) {
+        let cmd = self.term_cmd_input.read(cx).value().trim().to_owned();
+        if cmd.is_empty() {
+            return;
+        }
+        if let Some(s) = &self.session {
+            let mut line = cmd.clone();
+            line.push('\n');
+            self.term_output.push_str(&format!("$ {cmd}\n"));
+            s.send(EngineCommand::TerminalInput {
+                session_id: 1,
+                data: line.into_bytes(),
+            });
+            self.term_cmd_input
+                .update(cx, |inp, cx| inp.set_value(String::new(), cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn start_port_forward_from_inputs(&mut self, cx: &mut Context<Self>) {
+        let lp_str = self.pf_local_input.read(cx).value().trim().to_owned();
+        let rp_str = self.pf_remote_input.read(cx).value().trim().to_owned();
+        let Ok(local_port) = lp_str.parse::<u16>() else {
+            self.show_stage_toast(true, "请输入有效的本地端口号 (1-65535)", cx);
+            return;
+        };
+        let Ok(remote_port) = rp_str.parse::<u16>() else {
+            self.show_stage_toast(true, "请输入有效的远端端口号 (1-65535)", cx);
+            return;
+        };
+        if local_port == 0 || remote_port == 0 {
+            self.show_stage_toast(true, "端口号必须大于 0", cx);
+            return;
+        }
+        if let Some(s) = &self.session {
+            s.send(EngineCommand::StartPortForward {
+                local_port,
+                remote_host: "127.0.0.1".into(),
+                remote_port,
+            });
+            if !self.active_forwards.iter().any(|(l, _)| *l == local_port) {
+                self.active_forwards.push((local_port, remote_port));
+            }
+            self.pf_local_input
+                .update(cx, |inp, cx| inp.set_value(String::new(), cx));
+            self.pf_remote_input
+                .update(cx, |inp, cx| inp.set_value(String::new(), cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn stop_port_forward_rule(&mut self, local_port: u16, cx: &mut Context<Self>) {
+        if let Some(s) = &self.session {
+            s.send(EngineCommand::StopPortForward { local_port });
+        }
+        self.active_forwards.retain(|(l, _)| *l != local_port);
+        cx.notify();
     }
 
     pub(super) fn input_active(&self) -> bool {
@@ -1972,12 +2164,17 @@ impl ZireaelApp {
                 }
                 SessionNotice::Ready {
                     peer_fp,
+                    route_label,
                     streams,
                     active_stream_index,
                     can_input,
                 } => {
                     self.record_connected_device(&peer_fp, cx);
-                    self.peer_fp_short = peer_fp.chars().take(8).collect();
+                    self.peer_fp_short = format!(
+                        "{} · {}",
+                        peer_fp.chars().take(8).collect::<String>(),
+                        route_label
+                    );
                     self.streams = streams;
                     self.active_stream_index = active_stream_index;
                     self.can_input = can_input;
@@ -2027,6 +2224,26 @@ impl ZireaelApp {
                     } else if ok && message.contains("隐私模式已关闭") {
                         self.remote_privacy_active = false;
                     }
+                    self.show_stage_toast(!ok, message, cx);
+                }
+                SessionNotice::TerminalOutput { text } => {
+                    self.term_output.push_str(&text);
+                    if self.term_output.len() > 16 * 1024 {
+                        let cut = self.term_output.len() - 12 * 1024;
+                        let mut idx = cut;
+                        while idx < self.term_output.len() && !self.term_output.is_char_boundary(idx)
+                        {
+                            idx += 1;
+                        }
+                        self.term_output.drain(..idx);
+                    }
+                }
+                SessionNotice::TerminalClosed { reason } => {
+                    self.term_open = false;
+                    self.term_output.push_str(&format!("\n[{reason}]\n"));
+                    self.show_stage_toast(false, reason, cx);
+                }
+                SessionNotice::PortForwardStatus { ok, message } => {
                     self.show_stage_toast(!ok, message, cx);
                 }
                 SessionNotice::RemoteFileList { .. }

@@ -81,7 +81,93 @@ pub(super) enum ControllerEndpoint {
         relay: String,
         relay_key: String,
         peer_id: String,
+        self_device_id: String,
+        auto_lan_direct: bool,
     },
+}
+
+async fn connect_happy_eyeballs(
+    hbbs: String,
+    relay: String,
+    relay_key: String,
+    peer_id: String,
+    self_device_id: String,
+    auto_lan_direct: bool,
+) -> Result<(TcpStream, String)> {
+    let relay_fut = {
+        let hbbs = hbbs.clone();
+        let relay = relay.clone();
+        let relay_key = relay_key.clone();
+        let peer_id = peer_id.clone();
+        async move {
+            if auto_lan_direct {
+                // Give same-LAN 0-hop discovery a tiny 70ms head-start so local traffic
+                // avoids unnecessary relay hops without adding perceptible delay on WAN.
+                tokio::time::sleep(Duration::from_millis(70)).await;
+            }
+            let client = HbbsClient::new(RelayConfig {
+                rendezvous_addr: hbbs,
+                relay_addr: relay,
+                server_public_key: relay_key,
+                timeout: Duration::from_secs(10),
+            });
+            let (_uuid, tcp) = client.controller_request_relay(&peer_id).await?;
+            let _ = tcp.set_nodelay(true);
+            Ok::<(TcpStream, String), anyhow::Error>((tcp, "自建中继".into()))
+        }
+    };
+
+    if !auto_lan_direct {
+        return relay_fut.await;
+    }
+
+    let lan_fut = async move {
+        let peer = crate::lan_discovery::probe_lan_peer_by_id(
+            &self_device_id,
+            &peer_id,
+            crate::lan_discovery::default_broadcast_target(),
+            Duration::from_millis(240),
+        )
+        .await
+        .ok_or_else(|| anyhow::anyhow!("peer not found on LAN"))?;
+        let addr = format!("{}:{}", peer.ip, peer.listen_port);
+        let tcp = tokio::time::timeout(Duration::from_millis(450), TcpStream::connect(&addr))
+            .await
+            .map_err(|_| anyhow::anyhow!("LAN direct connect timeout"))?
+            .with_context(|| format!("LAN direct connect failed {addr}"))?;
+        let _ = tcp.set_nodelay(true);
+        Ok::<(TcpStream, String), anyhow::Error>((tcp, format!("局域网直连 ({})", peer.ip)))
+    };
+
+    tokio::pin!(lan_fut);
+    tokio::pin!(relay_fut);
+    let mut lan_done = false;
+    let mut relay_err: Option<anyhow::Error> = None;
+
+    loop {
+        tokio::select! {
+            res = &mut lan_fut, if !lan_done => {
+                lan_done = true;
+                if let Ok(pair) = res {
+                    return Ok(pair);
+                }
+                if let Some(err) = relay_err.take() {
+                    return Err(err);
+                }
+            }
+            res = &mut relay_fut => {
+                match res {
+                    Ok(pair) => return Ok(pair),
+                    Err(err) => {
+                        if lan_done {
+                            return Err(err);
+                        }
+                        relay_err = Some(err);
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub(super) async fn run_controller(
@@ -101,33 +187,40 @@ pub(super) async fn run_controller(
         Some(parse_fingerprint_hex(&peer_fp_hex)?)
     };
 
-    let stream = match endpoint {
+    let (stream, route_label) = match endpoint {
         ControllerEndpoint::Direct(addr) => {
             log_info("session", &format!("发起直连 {addr} (file_only={file_only})"));
             let tcp = TcpStream::connect(&addr)
                 .await
                 .with_context(|| format!("连接直连地址失败 {addr}"))?;
             let _ = tcp.set_nodelay(true);
-            tcp
+            (tcp, "本机回环".into())
         }
         ControllerEndpoint::Hbbs {
             hbbs,
             relay,
             relay_key,
             peer_id,
+            self_device_id,
+            auto_lan_direct,
         } => {
             log_info(
                 "session",
-                &format!("发起服务器连接 peer={peer_id} server={hbbs} (file_only={file_only})"),
+                &format!(
+                    "发起连接 peer={peer_id} server={hbbs} auto_lan_direct={auto_lan_direct} (file_only={file_only})"
+                ),
             );
-            let client = HbbsClient::new(RelayConfig {
-                rendezvous_addr: hbbs,
-                relay_addr: relay,
-                server_public_key: relay_key,
-                timeout: Duration::from_secs(10),
-            });
-            let (_uuid, tcp) = client.controller_request_relay(&peer_id).await?;
-            tcp
+            let (tcp, route) = connect_happy_eyeballs(
+                hbbs,
+                relay,
+                relay_key,
+                peer_id,
+                self_device_id,
+                auto_lan_direct,
+            )
+            .await?;
+            log_info("session", &format!("选路成功 route={route}"));
+            (tcp, route)
         }
     };
 
@@ -196,6 +289,7 @@ pub(super) async fn run_controller(
         &wake_tx,
         SessionNotice::Ready {
             peer_fp: ch.peer.fingerprint_hex(),
+            route_label,
             streams: streams.clone(),
             active_stream_index,
             can_input,
@@ -236,9 +330,15 @@ pub(super) async fn run_controller(
     let mut clip_tick = tokio::time::interval(Duration::from_millis(900));
     clip_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
+    let (tunnel_out_tx, mut tunnel_out_rx) = mpsc::unbounded_channel::<SessionMessage>();
+    let mut ctrl_tunnels = crate::port_forward::ControllerTunnelManager::new(tunnel_out_tx);
+
     loop {
         tokio::select! {
             biased;
+            Some(tmsg) = tunnel_out_rx.recv() => {
+                let _ = send_msg(&mut ch, &tmsg).await;
+            }
             maybe_cmd = cmd_rx.recv() => {
                 let Some(cmd) = maybe_cmd else {
                     break;
@@ -369,6 +469,75 @@ pub(super) async fn run_controller(
                     }
                     EngineCommand::HostAction(action) => {
                         let _ = send_msg(&mut ch, &SessionMessage::HostAction { action }).await;
+                    }
+                    EngineCommand::TerminalOpen {
+                        session_id,
+                        cols,
+                        rows,
+                    } => {
+                        let _ = send_msg(
+                            &mut ch,
+                            &SessionMessage::TerminalOpen {
+                                session_id,
+                                cols,
+                                rows,
+                            },
+                        )
+                        .await;
+                    }
+                    EngineCommand::TerminalInput { session_id, data } => {
+                        let _ = send_msg(
+                            &mut ch,
+                            &SessionMessage::TerminalInput { session_id, data },
+                        )
+                        .await;
+                    }
+                    EngineCommand::TerminalClose { session_id } => {
+                        let _ = send_msg(&mut ch, &SessionMessage::TerminalClose { session_id }).await;
+                    }
+                    EngineCommand::StartPortForward {
+                        local_port,
+                        remote_host,
+                        remote_port,
+                    } => {
+                        match ctrl_tunnels
+                            .start_forward(local_port, remote_host.clone(), remote_port)
+                            .await
+                        {
+                            Ok(bound) => push_notice(
+                                &mailbox,
+                                &wake_tx,
+                                SessionNotice::PortForwardStatus {
+                                    ok: true,
+                                    message: format!(
+                                        "已开启加密转发 127.0.0.1:{bound} → {remote_host}:{remote_port}"
+                                    ),
+                                },
+                            ),
+                            Err(err) => push_notice(
+                                &mailbox,
+                                &wake_tx,
+                                SessionNotice::PortForwardStatus {
+                                    ok: false,
+                                    message: err.to_string(),
+                                },
+                            ),
+                        }
+                    }
+                    EngineCommand::StopPortForward { local_port } => {
+                        let stopped = ctrl_tunnels.stop_forward(local_port);
+                        push_notice(
+                            &mailbox,
+                            &wake_tx,
+                            SessionNotice::PortForwardStatus {
+                                ok: stopped,
+                                message: if stopped {
+                                    format!("已停止本地端口 {local_port} 的转发")
+                                } else {
+                                    format!("本地端口 {local_port} 未处于转发状态")
+                                },
+                            },
+                        );
                     }
                     EngineCommand::ListRemoteFiles(rel_path) => {
                         let _ = send_msg(&mut ch, &SessionMessage::FileListReq { rel_path }).await;
@@ -768,6 +937,45 @@ pub(super) async fn run_controller(
                             &wake_tx,
                             SessionNotice::HostActionResult { ok, message },
                         );
+                    }
+                    SessionMessage::TerminalOutput { data, .. } => {
+                        push_notice(
+                            &mailbox,
+                            &wake_tx,
+                            SessionNotice::TerminalOutput {
+                                text: String::from_utf8_lossy(&data).into_owned(),
+                            },
+                        );
+                    }
+                    SessionMessage::TerminalClosed { reason, .. } => {
+                        push_notice(
+                            &mailbox,
+                            &wake_tx,
+                            SessionNotice::TerminalClosed { reason },
+                        );
+                    }
+                    SessionMessage::TunnelOpened {
+                        tunnel_id,
+                        ok,
+                        error,
+                    } => {
+                        if !ok {
+                            ctrl_tunnels.handle_remote_close(tunnel_id);
+                            push_notice(
+                                &mailbox,
+                                &wake_tx,
+                                SessionNotice::PortForwardStatus {
+                                    ok: false,
+                                    message: format!("远端拒绝转发连接 #{tunnel_id}: {error}"),
+                                },
+                            );
+                        }
+                    }
+                    SessionMessage::TunnelData { tunnel_id, data } => {
+                        ctrl_tunnels.handle_remote_data(tunnel_id, data);
+                    }
+                    SessionMessage::TunnelClose { tunnel_id, .. } => {
+                        ctrl_tunnels.handle_remote_close(tunnel_id);
                     }
                     SessionMessage::ClipboardFileBatchCommit {
                         batch_id,

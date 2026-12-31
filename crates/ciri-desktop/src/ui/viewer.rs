@@ -837,11 +837,144 @@ impl ZireaelApp {
                 }),
             ));
 
+        let term_active = self.term_open;
+        let mut term_box = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .w_full()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(zr_button(
+                        "cc-term-toggle",
+                        &theme,
+                        if term_active {
+                            BtnKind::PrimarySoft
+                        } else {
+                            BtnKind::Secondary
+                        },
+                        BtnSize::Compact,
+                        Some(IconName::Terminal),
+                        if term_active {
+                            "关闭终端"
+                        } else {
+                            "开启零 SSH 终端"
+                        },
+                        cx.listener(move |this, _ev, _w, cx| {
+                            this.toggle_remote_terminal(cx);
+                        }),
+                    ))
+                    .when(!self.term_output.is_empty(), |row| {
+                        row.child(zr_button(
+                            "cc-term-clear",
+                            &theme,
+                            BtnKind::Ghost,
+                            BtnSize::Compact,
+                            None,
+                            "清空",
+                            cx.listener(|this, _ev, _w, cx| {
+                                this.term_output.clear();
+                                cx.notify();
+                            }),
+                        ))
+                    }),
+            );
+        if term_active {
+            term_box = term_box
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .w_full()
+                        .child(div().flex_1().child(self.term_cmd_input.clone()))
+                        .child(zr_button(
+                            "cc-term-send",
+                            &theme,
+                            BtnKind::Primary,
+                            BtnSize::Compact,
+                            None,
+                            "执行",
+                            cx.listener(|this, _ev, _w, cx| {
+                                this.send_terminal_command(cx);
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .id("cc-term-output")
+                        .w_full()
+                        .max_h(px(140.0))
+                        .overflow_y_scroll()
+                        .p(px(8.0))
+                        .rounded(px(8.0))
+                        .bg(theme.neutral.body)
+                        .border_1()
+                        .border_color(theme.neutral.border)
+                        .font_family("monospace")
+                        .text_xs()
+                        .text_color(theme.neutral.text_1)
+                        .child(if self.term_output.is_empty() {
+                            "远程 Shell 已就绪，输入命令并回车...".to_owned()
+                        } else {
+                            self.term_output.clone()
+                        }),
+                );
+        }
+
+        let mut pf_box = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .w_full()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .w_full()
+                    .child(div().flex_1().child(self.pf_local_input.clone()))
+                    .child(div().flex_1().child(self.pf_remote_input.clone()))
+                    .child(zr_button(
+                        "cc-pf-add",
+                        &theme,
+                        BtnKind::Secondary,
+                        BtnSize::Compact,
+                        Some(IconName::ArrowLeftRight),
+                        "转发",
+                        cx.listener(|this, _ev, _w, cx| {
+                            this.start_port_forward_from_inputs(cx);
+                        }),
+                    )),
+            );
+        if !self.active_forwards.is_empty() {
+            let mut list = div().flex().flex_wrap().gap(px(6.0));
+            for &(lp, rp) in &self.active_forwards {
+                list = list.child(zr_button(
+                    ("cc-pf-stop", u32::from(lp)),
+                    &theme,
+                    BtnKind::DangerSoft,
+                    BtnSize::Compact,
+                    Some(IconName::X),
+                    format!("127.0.0.1:{lp} → :{rp}"),
+                    cx.listener(move |this, _ev, _w, cx| {
+                        this.stop_port_forward_rule(lp, cx);
+                    }),
+                ));
+            }
+            pf_box = pf_box.child(list);
+        }
+
         body = body
             .child(cc_section(&theme, "清晰度", q_bar))
             .child(cc_section(&theme, "传输模式", m_bar))
             .child(cc_section(&theme, "画面与视图", view_row))
             .child(cc_section(&theme, "远端隐私与锁屏", host_power_row))
+            .child(cc_section(&theme, "零 SSH 远程终端", term_box))
+            .child(cc_section(&theme, "加密端口转发 (-L)", pf_box))
             .child(Divider::new())
             .child(tools_row);
 

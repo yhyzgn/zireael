@@ -39,9 +39,21 @@ const TAG_CLIPBOARD_FILE_BATCH_COMMIT: u8 = 30;
 const TAG_FILE_CHUNK_ZSTD: u8 = 31;
 const TAG_CLIPBOARD_FILE_OFFER: u8 = 32;
 const TAG_CLIPBOARD_FILE_PULL: u8 = 33;
+const TAG_TERMINAL_OPEN: u8 = 34;
+const TAG_TERMINAL_INPUT: u8 = 35;
+const TAG_TERMINAL_RESIZE: u8 = 36;
+const TAG_TERMINAL_CLOSE: u8 = 37;
+const TAG_TERMINAL_OUTPUT: u8 = 38;
+const TAG_TERMINAL_CLOSED: u8 = 39;
+const TAG_TUNNEL_OPEN: u8 = 40;
+const TAG_TUNNEL_OPENED: u8 = 41;
+const TAG_TUNNEL_DATA: u8 = 42;
+const TAG_TUNNEL_CLOSE: u8 = 43;
 
 const MAX_STRING_LEN: usize = 256;
 const MAX_CLIPBOARD_BYTES: usize = 64 * 1024;
+const MAX_TERMINAL_CHUNK_BYTES: usize = 64 * 1024;
+const MAX_TUNNEL_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_CLIPBOARD_BATCH_FILES: usize = 64;
 const MAX_FILE_ENTRIES: usize = 512;
 pub const MAX_FILE_CHUNK_BYTES: usize = 256 * 1024;
@@ -246,6 +258,60 @@ pub enum SessionMessage {
     /// Requests the peer to stream a previously offered large clipboard file batch on demand.
     ClipboardFilePull {
         offer_id: u64,
+    },
+    /// Opens a zero-SSH encrypted remote shell session on the host.
+    TerminalOpen {
+        session_id: u32,
+        cols: u16,
+        rows: u16,
+    },
+    /// Sends UTF-8 / raw bytes to an active remote shell session.
+    TerminalInput {
+        session_id: u32,
+        data: Vec<u8>,
+    },
+    /// Updates remote terminal geometry hint.
+    TerminalResize {
+        session_id: u32,
+        cols: u16,
+        rows: u16,
+    },
+    /// Closes an active remote shell session.
+    TerminalClose {
+        session_id: u32,
+    },
+    /// Streams stdout/stderr output from an active remote shell session.
+    TerminalOutput {
+        session_id: u32,
+        data: Vec<u8>,
+    },
+    /// Signals that a remote shell session has exited or was denied by policy.
+    TerminalClosed {
+        session_id: u32,
+        exit_code: i32,
+        reason: String,
+    },
+    /// Requests the host to open a local TCP forward to `target_host:target_port`.
+    TunnelOpen {
+        tunnel_id: u32,
+        target_host: String,
+        target_port: u16,
+    },
+    /// Reports whether the host accepted and connected the requested tunnel.
+    TunnelOpened {
+        tunnel_id: u32,
+        ok: bool,
+        error: String,
+    },
+    /// Bidirectional payload bytes for an active port-forward tunnel.
+    TunnelData {
+        tunnel_id: u32,
+        data: Vec<u8>,
+    },
+    /// Closes an active port-forward tunnel.
+    TunnelClose {
+        tunnel_id: u32,
+        reason: String,
     },
 }
 
@@ -635,6 +701,92 @@ impl SessionMessage {
                 out.push(TAG_CLIPBOARD_FILE_PULL);
                 out.extend_from_slice(&offer_id.to_le_bytes());
             }
+            Self::TerminalOpen {
+                session_id,
+                cols,
+                rows,
+            } => {
+                out.push(TAG_TERMINAL_OPEN);
+                out.extend_from_slice(&session_id.to_le_bytes());
+                out.extend_from_slice(&cols.to_le_bytes());
+                out.extend_from_slice(&rows.to_le_bytes());
+            }
+            Self::TerminalInput { session_id, data } => {
+                if data.len() > MAX_TERMINAL_CHUNK_BYTES {
+                    return Err(WireError::LimitExceeded("terminal_input"));
+                }
+                out.push(TAG_TERMINAL_INPUT);
+                out.extend_from_slice(&session_id.to_le_bytes());
+                out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                out.extend_from_slice(data);
+            }
+            Self::TerminalResize {
+                session_id,
+                cols,
+                rows,
+            } => {
+                out.push(TAG_TERMINAL_RESIZE);
+                out.extend_from_slice(&session_id.to_le_bytes());
+                out.extend_from_slice(&cols.to_le_bytes());
+                out.extend_from_slice(&rows.to_le_bytes());
+            }
+            Self::TerminalClose { session_id } => {
+                out.push(TAG_TERMINAL_CLOSE);
+                out.extend_from_slice(&session_id.to_le_bytes());
+            }
+            Self::TerminalOutput { session_id, data } => {
+                if data.len() > MAX_TERMINAL_CHUNK_BYTES {
+                    return Err(WireError::LimitExceeded("terminal_output"));
+                }
+                out.push(TAG_TERMINAL_OUTPUT);
+                out.extend_from_slice(&session_id.to_le_bytes());
+                out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                out.extend_from_slice(data);
+            }
+            Self::TerminalClosed {
+                session_id,
+                exit_code,
+                reason,
+            } => {
+                out.push(TAG_TERMINAL_CLOSED);
+                out.extend_from_slice(&session_id.to_le_bytes());
+                out.extend_from_slice(&exit_code.to_le_bytes());
+                push_str(&mut out, reason)?;
+            }
+            Self::TunnelOpen {
+                tunnel_id,
+                target_host,
+                target_port,
+            } => {
+                out.push(TAG_TUNNEL_OPEN);
+                out.extend_from_slice(&tunnel_id.to_le_bytes());
+                push_str(&mut out, target_host)?;
+                out.extend_from_slice(&target_port.to_le_bytes());
+            }
+            Self::TunnelOpened {
+                tunnel_id,
+                ok,
+                error,
+            } => {
+                out.push(TAG_TUNNEL_OPENED);
+                out.extend_from_slice(&tunnel_id.to_le_bytes());
+                out.push(u8::from(*ok));
+                push_str(&mut out, error)?;
+            }
+            Self::TunnelData { tunnel_id, data } => {
+                if data.len() > MAX_TUNNEL_CHUNK_BYTES {
+                    return Err(WireError::LimitExceeded("tunnel_data"));
+                }
+                out.push(TAG_TUNNEL_DATA);
+                out.extend_from_slice(&tunnel_id.to_le_bytes());
+                out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                out.extend_from_slice(data);
+            }
+            Self::TunnelClose { tunnel_id, reason } => {
+                out.push(TAG_TUNNEL_CLOSE);
+                out.extend_from_slice(&tunnel_id.to_le_bytes());
+                push_str(&mut out, reason)?;
+            }
         }
         Ok(out)
     }
@@ -954,6 +1106,71 @@ impl SessionMessage {
                 summary: c.string()?,
             }),
             TAG_CLIPBOARD_FILE_PULL => Ok(Self::ClipboardFilePull { offer_id: c.u64()? }),
+            TAG_TERMINAL_OPEN => Ok(Self::TerminalOpen {
+                session_id: c.u32()?,
+                cols: c.u16()?,
+                rows: c.u16()?,
+            }),
+            TAG_TERMINAL_INPUT => {
+                let session_id = c.u32()?;
+                let len = c.u32()? as usize;
+                if len > MAX_TERMINAL_CHUNK_BYTES {
+                    return Err(WireError::LimitExceeded("terminal_input"));
+                }
+                Ok(Self::TerminalInput {
+                    session_id,
+                    data: c.take(len)?.to_vec(),
+                })
+            }
+            TAG_TERMINAL_RESIZE => Ok(Self::TerminalResize {
+                session_id: c.u32()?,
+                cols: c.u16()?,
+                rows: c.u16()?,
+            }),
+            TAG_TERMINAL_CLOSE => Ok(Self::TerminalClose {
+                session_id: c.u32()?,
+            }),
+            TAG_TERMINAL_OUTPUT => {
+                let session_id = c.u32()?;
+                let len = c.u32()? as usize;
+                if len > MAX_TERMINAL_CHUNK_BYTES {
+                    return Err(WireError::LimitExceeded("terminal_output"));
+                }
+                Ok(Self::TerminalOutput {
+                    session_id,
+                    data: c.take(len)?.to_vec(),
+                })
+            }
+            TAG_TERMINAL_CLOSED => Ok(Self::TerminalClosed {
+                session_id: c.u32()?,
+                exit_code: c.i32()?,
+                reason: c.string()?,
+            }),
+            TAG_TUNNEL_OPEN => Ok(Self::TunnelOpen {
+                tunnel_id: c.u32()?,
+                target_host: c.string()?,
+                target_port: c.u16()?,
+            }),
+            TAG_TUNNEL_OPENED => Ok(Self::TunnelOpened {
+                tunnel_id: c.u32()?,
+                ok: c.bool()?,
+                error: c.string()?,
+            }),
+            TAG_TUNNEL_DATA => {
+                let tunnel_id = c.u32()?;
+                let len = c.u32()? as usize;
+                if len > MAX_TUNNEL_CHUNK_BYTES {
+                    return Err(WireError::LimitExceeded("tunnel_data"));
+                }
+                Ok(Self::TunnelData {
+                    tunnel_id,
+                    data: c.take(len)?.to_vec(),
+                })
+            }
+            TAG_TUNNEL_CLOSE => Ok(Self::TunnelClose {
+                tunnel_id: c.u32()?,
+                reason: c.string()?,
+            }),
             other => Err(WireError::UnknownTag(other)),
         }
     }
@@ -1114,6 +1331,48 @@ mod tests {
                 summary: "video.mp4 等 3 项 (512.0 MB)".into(),
             },
             SessionMessage::ClipboardFilePull { offer_id: 7 },
+            SessionMessage::TerminalOpen {
+                session_id: 1,
+                cols: 120,
+                rows: 36,
+            },
+            SessionMessage::TerminalInput {
+                session_id: 1,
+                data: b"uname -a\n".to_vec(),
+            },
+            SessionMessage::TerminalResize {
+                session_id: 1,
+                cols: 140,
+                rows: 40,
+            },
+            SessionMessage::TerminalClose { session_id: 1 },
+            SessionMessage::TerminalOutput {
+                session_id: 1,
+                data: b"Linux zireael\n".to_vec(),
+            },
+            SessionMessage::TerminalClosed {
+                session_id: 1,
+                exit_code: 0,
+                reason: "exited".into(),
+            },
+            SessionMessage::TunnelOpen {
+                tunnel_id: 11,
+                target_host: "127.0.0.1".into(),
+                target_port: 8080,
+            },
+            SessionMessage::TunnelOpened {
+                tunnel_id: 11,
+                ok: true,
+                error: String::new(),
+            },
+            SessionMessage::TunnelData {
+                tunnel_id: 11,
+                data: b"GET / HTTP/1.1\r\n\r\n".to_vec(),
+            },
+            SessionMessage::TunnelClose {
+                tunnel_id: 11,
+                reason: "eof".into(),
+            },
         ];
         for m in msgs {
             let encoded = m.encode().unwrap();

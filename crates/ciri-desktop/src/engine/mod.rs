@@ -64,6 +64,7 @@ pub enum SessionNotice {
     Connecting(String),
     Ready {
         peer_fp: String,
+        route_label: String,
         streams: Vec<StreamDescriptor>,
         active_stream_index: u32,
         can_input: bool,
@@ -90,6 +91,16 @@ pub enum SessionNotice {
         message: String,
     },
     HostActionResult {
+        ok: bool,
+        message: String,
+    },
+    TerminalOutput {
+        text: String,
+    },
+    TerminalClosed {
+        reason: String,
+    },
+    PortForwardStatus {
         ok: bool,
         message: String,
     },
@@ -129,6 +140,26 @@ pub enum EngineCommand {
     },
     CancelFileTransfer,
     HostAction(HostActionKind),
+    TerminalOpen {
+        session_id: u32,
+        cols: u16,
+        rows: u16,
+    },
+    TerminalInput {
+        session_id: u32,
+        data: Vec<u8>,
+    },
+    TerminalClose {
+        session_id: u32,
+    },
+    StartPortForward {
+        local_port: u16,
+        remote_host: String,
+        remote_port: u16,
+    },
+    StopPortForward {
+        local_port: u16,
+    },
     Stop,
 }
 
@@ -287,6 +318,8 @@ pub fn start_session(
     tokio: &TokioHandle,
     target: ConnectTarget,
     toggles: HostPolicyToggles,
+    self_device_id: String,
+    auto_lan_direct: bool,
     mailbox: Arc<Mutex<SessionMailbox>>,
     wake_tx: async_channel::Sender<()>,
 ) -> ActiveSessionHandle {
@@ -378,6 +411,8 @@ pub fn start_session(
                     relay: profile.relay.clone(),
                     relay_key: profile.relay_key.clone(),
                     peer_id: profile.peer_id.clone(),
+                    self_device_id,
+                    auto_lan_direct,
                 };
                 if let Err(err) = run_controller(
                     endpoint,
@@ -414,6 +449,8 @@ pub fn start_file_only_session(
     tokio: &TokioHandle,
     target: ConnectTarget,
     toggles: HostPolicyToggles,
+    self_device_id: String,
+    auto_lan_direct: bool,
     mailbox: Arc<Mutex<SessionMailbox>>,
     wake_tx: async_channel::Sender<()>,
 ) -> ActiveSessionHandle {
@@ -481,6 +518,8 @@ pub fn start_file_only_session(
                     relay: profile.relay.clone(),
                     relay_key: profile.relay_key.clone(),
                     peer_id: profile.peer_id.clone(),
+                    self_device_id,
+                    auto_lan_direct,
                 };
                 if let Err(err) = run_controller(
                     endpoint,
@@ -554,6 +593,7 @@ mod tests {
             direct_listen_port: 21199,
             lan_discovery_enabled: true,
             lan_discoverable: true,
+            auto_lan_direct: true,
             allow_temp_password: true,
             rotate_temp_on_disconnect: true,
             fixed_password_enabled: true,
@@ -562,6 +602,8 @@ mod tests {
             allow_clipboard_write: true,
             allow_file_upload: true,
             allow_file_download: true,
+            allow_terminal: true,
+            allow_port_forward: false,
             shared_dir: "/tmp".into(),
             dark_theme: false,
             theme_mode: "system".into(),

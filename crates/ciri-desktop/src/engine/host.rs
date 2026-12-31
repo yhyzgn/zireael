@@ -832,12 +832,45 @@ pub(super) async fn run_combined_host(
     let (incoming_tx, mut incoming_rx) = mpsc::channel::<(TcpStream, SceneKind)>(8);
     let mut bg_tasks = AbortOnDrop(Vec::new());
 
+    // Ephemeral LAN direct accelerator listener (never exposed as manual IP:port UI;
+    // discovered automatically by Device ID during Happy-Eyeballs path racing).
+    let mut lan_direct_port = 0u16;
+    if settings.auto_lan_direct {
+        if let Ok(listener) = TcpListener::bind("0.0.0.0:0").await {
+            if let Ok(addr) = listener.local_addr() {
+                lan_direct_port = addr.port();
+                let tx_lan = incoming_tx.clone();
+                bg_tasks.0.push(tokio::spawn(async move {
+                    loop {
+                        match listener.accept().await {
+                            Ok((tcp, _peer)) => {
+                                let _ = tcp.set_nodelay(true);
+                                if tx_lan.send((tcp, SceneKind::LanDirect)).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(_) => {
+                                tokio::time::sleep(Duration::from_millis(200)).await;
+                            }
+                        }
+                    }
+                }));
+            }
+        }
+    }
+
     let lan_bind = std::net::SocketAddr::from(([0, 0, 0, 0], crate::lan_discovery::LAN_DISCOVERY_PORT));
     let lan_id = settings.device_id.clone();
     let lan_host_name = crate::storage::os_hostname();
     bg_tasks.0.push(tokio::spawn(async move {
-        crate::lan_discovery::run_lan_responder(lan_bind, lan_id, lan_host_name, 0, lan_discoverable)
-            .await;
+        crate::lan_discovery::run_lan_responder(
+            lan_bind,
+            lan_id,
+            lan_host_name,
+            lan_direct_port,
+            lan_discoverable,
+        )
+        .await;
     }));
 
     let client = HbbsClient::new(RelayConfig {
@@ -1004,9 +1037,18 @@ async fn run_host_session_loop(
     let mut last_policy_check = Instant::now();
     let wait = Duration::from_secs(15);
 
+    let (aux_tx, mut aux_rx) = mpsc::unbounded_channel::<SessionMessage>();
+    let mut host_term = crate::remote_terminal::HostTerminalManager::new(aux_tx.clone());
+    let mut host_tunnels = crate::port_forward::HostTunnelManager::new(aux_tx);
+
     loop {
         tokio::select! {
             biased;
+            Some(out_msg) = aux_rx.recv() => {
+                if send_msg(&mut ch, &out_msg).await.is_err() {
+                    break;
+                }
+            }
             msg_res = recv_msg(&mut ch, wait) => {
                 match msg_res {
                     Ok(SessionMessage::AckFrame { epoch: ack_ep, seq: ack_seq }) => {
@@ -1193,6 +1235,38 @@ async fn run_host_session_loop(
                             }
                         };
                         let _ = send_msg(&mut ch, &SessionMessage::HostActionResult { ok, message }).await;
+                    }
+                    Ok(SessionMessage::TerminalOpen { session_id, .. }) => {
+                        host_term.open(session_id, toggles.allow_terminal);
+                    }
+                    Ok(SessionMessage::TerminalInput { session_id, data }) => {
+                        if toggles.allow_terminal {
+                            host_term.write_input(session_id, data);
+                        }
+                    }
+                    Ok(SessionMessage::TerminalResize { .. }) => {}
+                    Ok(SessionMessage::TerminalClose { session_id }) => {
+                        host_term.close(session_id);
+                    }
+                    Ok(SessionMessage::TunnelOpen {
+                        tunnel_id,
+                        target_host,
+                        target_port,
+                    }) => {
+                        host_tunnels.open(
+                            tunnel_id,
+                            target_host,
+                            target_port,
+                            toggles.allow_port_forward,
+                        );
+                    }
+                    Ok(SessionMessage::TunnelData { tunnel_id, data }) => {
+                        if toggles.allow_port_forward {
+                            host_tunnels.write_data(tunnel_id, data);
+                        }
+                    }
+                    Ok(SessionMessage::TunnelClose { tunnel_id, .. }) => {
+                        host_tunnels.close(tunnel_id);
                     }
                     Ok(_) => {}
                     Err(err) if matches!(err.downcast_ref::<SecureError>(), Some(SecureError::Timeout)) => {

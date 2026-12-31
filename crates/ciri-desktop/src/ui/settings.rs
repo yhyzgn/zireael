@@ -229,9 +229,17 @@ impl ZireaelApp {
                         div()
                             .text_xs()
                             .text_color(theme.neutral.text_3)
-                            .child("独立控制主动扫描与被动可见性（UDP :21198，仅公布主机名、识别码与直连端口）"),
+                            .child("独立控制局域网发现与同网段 Happy-Eyeballs 自动直连加速（UDP :21198）"),
                     ),
             )
+            .child(Divider::new())
+            .child(setting_row(
+                &theme,
+                IconName::Zap,
+                "同局域网自动直连加速（Happy-Eyeballs 竞速）",
+                "仍只使用机器识别码连接；同局域网自动 0 跳直连，跨网无缝回落自建中继",
+                self.sw_auto_lan_direct.clone(),
+            ))
             .child(Divider::new())
             .child(setting_row(
                 &theme,
@@ -245,9 +253,38 @@ impl ZireaelApp {
                 &theme,
                 IconName::Network,
                 "允许被局域网发现（被动响应）",
-                "开启被控服务时响应同网段探测；关闭后本机在局域网隐身，仅支持直连 IP 或识别码",
+                "开启被控服务时响应同网段探测；关闭后本机在局域网隐身，仅经服务器连接",
                 self.sw_lan_discoverable.clone(),
             ));
+
+        let mcp_card = bento_card(&theme)
+            .gap(px(10.0))
+            .child(setting_row(
+                &theme,
+                IconName::Terminal,
+                "AI 代理接入（MCP Stdio 网关）",
+                "提供只读巡检、设备列表脱敏查询与一键熔断暂停工具（JSON-RPC 2.0）",
+                zr_button(
+                    "net-copy-mcp",
+                    &theme,
+                    BtnKind::Secondary,
+                    BtnSize::Compact,
+                    Some(IconName::Copy),
+                    "复制启动命令",
+                    cx.listener(|this, _ev, _w, cx| {
+                        this.copy_text("MCP 启动命令", "zireael-cli mcp".into(), cx);
+                    }),
+                ),
+            ))
+            .child(
+                inset_panel(&theme).px(px(12.0)).py(px(8.0)).child(
+                    div()
+                        .text_xs()
+                        .font_family("monospace")
+                        .text_color(theme.neutral.text_2)
+                        .child("zireael-cli mcp"),
+                ),
+            );
 
         div()
             .flex()
@@ -256,6 +293,7 @@ impl ZireaelApp {
             .gap(px(16.0))
             .child(server_card)
             .child(lan_card)
+            .child(mcp_card)
     }
 
     fn render_settings_security(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -399,6 +437,22 @@ impl ZireaelApp {
                 "允许远端从本机下载文件",
                 "仅允许读取共享目录内文件，严格拦截越权路径",
                 self.sw_file_download.clone(),
+            ))
+            .child(Divider::new())
+            .child(setting_row(
+                &theme,
+                IconName::Terminal,
+                "允许零 SSH 远程终端",
+                "允许已授权会话复用加密通道打开本机 Shell（断线或吊销自动终止）",
+                self.sw_allow_terminal.clone(),
+            ))
+            .child(Divider::new())
+            .child(setting_row(
+                &theme,
+                IconName::ArrowLeftRight,
+                "允许加密端口转发（仅限本机回环）",
+                "默认关闭（Fail-Closed）；开启后仅允许映射本机 127.0.0.1 服务端口",
+                self.sw_allow_port_forward.clone(),
             ));
 
         let mut access_card = bento_card(&theme)

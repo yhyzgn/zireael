@@ -170,6 +170,65 @@ pub async fn probe_lan_peers(
     peers.into_values().collect()
 }
 
+/// Fast targeted LAN probe for Happy-Eyeballs auto-routing: returns as soon as the specific
+/// `target_device_id` replies with a valid direct listen port, without waiting for the full timeout.
+pub async fn probe_lan_peer_by_id(
+    self_device_id: &str,
+    target_device_id: &str,
+    target_addr: SocketAddr,
+    timeout: Duration,
+) -> Option<DiscoveredLanPeer> {
+    let want = normalize_device_id(target_device_id);
+    if want.is_empty() {
+        return None;
+    }
+    let socket = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0))
+        .await
+        .ok()?;
+    let _ = socket.set_broadcast(true);
+    let my_id = normalize_device_id(self_device_id);
+    let probe = encode_probe(&my_id)?;
+    socket.send_to(&probe, target_addr).await.ok()?;
+
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut buf = [0u8; 1024];
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return None;
+        }
+        let rem = deadline.saturating_duration_since(now);
+        match tokio::time::timeout(rem, socket.recv_from(&mut buf)).await {
+            Ok(Ok((len, src))) => {
+                let Some(LanPacket::Reply {
+                    device_id,
+                    hostname,
+                    listen_port,
+                    ..
+                }) = parse_packet(&buf[..len])
+                else {
+                    continue;
+                };
+                let norm_id = normalize_device_id(&device_id);
+                if listen_port > 0 && norm_id == want {
+                    let ip = src.ip().to_string();
+                    return Some(DiscoveredLanPeer {
+                        device_id: norm_id,
+                        hostname: if hostname.trim().is_empty() {
+                            ip.clone()
+                        } else {
+                            hostname
+                        },
+                        ip,
+                        listen_port,
+                    });
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
 pub fn default_broadcast_target() -> SocketAddr {
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::BROADCAST, LAN_DISCOVERY_PORT))
 }

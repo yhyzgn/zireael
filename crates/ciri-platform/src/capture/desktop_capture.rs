@@ -188,10 +188,14 @@ fn run_capture_loop(
         return Err(CaptureError::Desktop("no active monitors available".into()));
     }
 
-    let target_interval = Duration::from_millis(16);
+    let active_interval = Duration::from_millis(16);
+    let warm_idle_interval = Duration::from_millis(33);
+    let deep_idle_interval = Duration::from_millis(60);
     let mut seq: u64 = 0;
     let mut last_idx: usize = usize::MAX;
-    let mut prev_rgb: Option<Arc<Vec<u8>>> = None;
+    let mut prev_rgba_sig: Option<(u32, u32, u64)> = None;
+    let mut prev_rgba_buf: Vec<u8> = Vec::new();
+    let mut idle_ticks: u32 = 0;
     let mut buf_pool: Vec<Arc<Vec<u8>>> = Vec::with_capacity(4);
     let mut consecutive_errors: u32 = 0;
 
@@ -200,7 +204,9 @@ fn run_capture_loop(
         let idx = active_idx.load(Ordering::Relaxed).min(monitors.len() - 1);
         if idx != last_idx {
             last_idx = idx;
-            prev_rgb = None;
+            prev_rgba_sig = None;
+            prev_rgba_buf.clear();
+            idle_ticks = 0;
         }
 
         match monitors[idx].capture_image() {
@@ -209,33 +215,39 @@ fn run_capture_loop(
                 let width = rgba_img.width();
                 let height = rgba_img.height();
                 let raw = rgba_img.as_raw();
-                let stride = width.saturating_mul(4);
-                let mut recycled = buf_pool
-                    .iter()
-                    .position(|b| Arc::strong_count(b) == 1)
-                    .map(|pos| buf_pool.swap_remove(pos))
-                    .unwrap_or_else(|| Arc::new(Vec::new()));
-                let convert_ok = if let Some(rgb_vec) = Arc::get_mut(&mut recycled) {
-                    normalize_to_rgb24_into(
-                        raw,
-                        PixelFormat::Rgba,
-                        width,
-                        height,
-                        stride,
-                        rgb_vec,
-                    )
-                    .is_ok()
+                let fast_sig = (width, height, fast_sampled_hash(raw));
+                let unchanged = prev_rgba_sig == Some(fast_sig) && prev_rgba_buf.as_slice() == raw;
+
+                if unchanged {
+                    idle_ticks = idle_ticks.saturating_add(1);
                 } else {
-                    false
-                };
-                if convert_ok {
-                    let unchanged = prev_rgb
-                        .as_ref()
-                        .is_some_and(|prev| prev.as_slice() == recycled.as_slice());
-                    if !unchanged {
+                    idle_ticks = 0;
+                    prev_rgba_sig = Some(fast_sig);
+                    prev_rgba_buf.clear();
+                    prev_rgba_buf.extend_from_slice(raw);
+
+                    let stride = width.saturating_mul(4);
+                    let mut recycled = buf_pool
+                        .iter()
+                        .position(|b| Arc::strong_count(b) == 1)
+                        .map(|pos| buf_pool.swap_remove(pos))
+                        .unwrap_or_else(|| Arc::new(Vec::new()));
+                    let convert_ok = if let Some(rgb_vec) = Arc::get_mut(&mut recycled) {
+                        normalize_to_rgb24_into(
+                            raw,
+                            PixelFormat::Rgba,
+                            width,
+                            height,
+                            stride,
+                            rgb_vec,
+                        )
+                        .is_ok()
+                    } else {
+                        false
+                    };
+                    if convert_ok {
                         seq = seq.saturating_add(1);
                         let rgb_arc = Arc::clone(&recycled);
-                        prev_rgb = Some(Arc::clone(&rgb_arc));
                         let frame = LiveFrame {
                             seq,
                             captured_at_ms: now_epoch_ms(),
@@ -254,9 +266,9 @@ fn run_capture_loop(
                             cb();
                         }
                     }
-                }
-                if buf_pool.len() < 4 {
-                    buf_pool.push(recycled);
+                    if buf_pool.len() < 4 {
+                        buf_pool.push(recycled);
+                    }
                 }
             }
             Err(err) => {
@@ -283,6 +295,13 @@ fn run_capture_loop(
             }
         }
 
+        let target_interval = if idle_ticks >= 60 {
+            deep_idle_interval
+        } else if idle_ticks >= 15 {
+            warm_idle_interval
+        } else {
+            active_interval
+        };
         let elapsed = tick_start.elapsed();
         if elapsed < target_interval {
             std::thread::sleep(target_interval - elapsed);
@@ -290,4 +309,29 @@ fn run_capture_loop(
     }
 
     Ok(())
+}
+
+/// Fast strided FNV-1a 64-bit pre-filter hash over raw RGBA bytes so static frames avoid
+/// full RGBA->RGB24 conversion on Windows/macOS.
+fn fast_sampled_hash(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let step = (bytes.len() / 2048).max(16) & !7;
+    let step = step.max(8);
+    let mut i = 0usize;
+    while i + 8 <= bytes.len() {
+        let word = u64::from_le_bytes([
+            bytes[i],
+            bytes[i + 1],
+            bytes[i + 2],
+            bytes[i + 3],
+            bytes[i + 4],
+            bytes[i + 5],
+            bytes[i + 6],
+            bytes[i + 7],
+        ]);
+        hash ^= word;
+        hash = hash.wrapping_mul(0x100000001b3);
+        i += step;
+    }
+    hash ^ (bytes.len() as u64)
 }

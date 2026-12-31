@@ -1,4 +1,5 @@
 mod identity;
+mod mcp;
 mod policy_cmd;
 mod profile;
 mod relay_bench;
@@ -277,6 +278,11 @@ enum Command {
     ExactSelftest,
     /// Demonstrate UA-02 fail-closed authorization, scope intersection, and revocation.
     AccessDemo,
+    /// Run a pure-Rust JSON-RPC 2.0 Model Context Protocol (MCP) stdio gateway for AI agents.
+    Mcp {
+        #[arg(long)]
+        policy_file: Option<PathBuf>,
+    },
 }
 
 fn make_two_color_frame(epoch: u64, seq: u64, width: u32, height: u32, mark_pct: u32) -> ExactFrame {
@@ -936,6 +942,9 @@ async fn main() -> Result<()> {
                 "allowed={:?} valid_before_revoke={valid_before} valid_after_revoke={valid_after}",
                 decision.allowed
             );
+        }
+        Command::Mcp { policy_file } => {
+            mcp::run_mcp_stdio(policy_file).await?;
         }
     }
     Ok(())

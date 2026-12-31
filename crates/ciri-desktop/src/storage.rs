@@ -35,6 +35,10 @@ pub struct AppSettings {
     pub lan_discovery_enabled: bool,
     #[serde(default = "default_true")]
     pub lan_discoverable: bool,
+    /// When enabled, controller races a 0-hop LAN direct TCP path against the configured relay
+    /// behind the scenes (still using only Device ID in UI).
+    #[serde(default = "default_true")]
+    pub auto_lan_direct: bool,
     #[serde(default = "default_true")]
     pub allow_temp_password: bool,
     #[serde(default = "default_true")]
@@ -51,6 +55,10 @@ pub struct AppSettings {
     pub allow_file_upload: bool,
     #[serde(default = "default_true")]
     pub allow_file_download: bool,
+    #[serde(default = "default_true")]
+    pub allow_terminal: bool,
+    #[serde(default)]
+    pub allow_port_forward: bool,
     #[serde(default = "default_shared_dir_str")]
     pub shared_dir: String,
     #[serde(default)]
@@ -183,6 +191,7 @@ impl AppSettings {
             direct_listen_port: default_direct_port(),
             lan_discovery_enabled: true,
             lan_discoverable: true,
+            auto_lan_direct: true,
             allow_temp_password: true,
             rotate_temp_on_disconnect: true,
             fixed_password_enabled: false,
@@ -191,6 +200,8 @@ impl AppSettings {
             allow_clipboard_write: true,
             allow_file_upload: true,
             allow_file_download: true,
+            allow_terminal: true,
+            allow_port_forward: false,
             shared_dir: default_shared_dir_str(),
             dark_theme: false,
             theme_mode: "system".into(),
@@ -239,6 +250,7 @@ impl AppSettings {
     pub fn reset_preferences_to_defaults(&mut self) {
         self.lan_discovery_enabled = true;
         self.lan_discoverable = true;
+        self.auto_lan_direct = true;
         self.allow_temp_password = true;
         self.rotate_temp_on_disconnect = true;
         self.fixed_password_enabled = self.fixed_password_hash.is_some();
@@ -246,6 +258,8 @@ impl AppSettings {
         self.allow_clipboard_write = true;
         self.allow_file_upload = true;
         self.allow_file_download = true;
+        self.allow_terminal = true;
+        self.allow_port_forward = false;
         self.dark_theme = false;
         self.theme_mode = default_theme_mode_str();
         self.default_quality = default_quality_preset();
@@ -273,6 +287,8 @@ impl AppSettings {
             allow_clipboard_write: self.allow_clipboard_write,
             allow_file_upload: self.allow_file_upload,
             allow_file_download: self.allow_file_download,
+            allow_terminal: self.allow_terminal,
+            allow_port_forward: self.allow_port_forward,
             shared_dir: PathBuf::from(&self.shared_dir),
             privacy_mode_on_connect: self.privacy_mode_on_connect,
             privacy_style: self.privacy_style.clone(),
@@ -1000,6 +1016,7 @@ mod tests {
             direct_listen_port: 21199,
             lan_discovery_enabled: false,
             lan_discoverable: false,
+            auto_lan_direct: false,
             allow_temp_password: false,
             rotate_temp_on_disconnect: false,
             fixed_password_enabled: false,
@@ -1008,6 +1025,8 @@ mod tests {
             allow_clipboard_write: false,
             allow_file_upload: false,
             allow_file_download: false,
+            allow_terminal: false,
+            allow_port_forward: true,
             shared_dir: "/tmp/shared".into(),
             dark_theme: true,
             theme_mode: "dark".into(),
