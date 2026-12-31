@@ -257,8 +257,8 @@ pub fn zr_button(
     let (bg, hover_bg, fg, border_color) = btn_palette(theme, kind);
 
     let (height_px, px_pad, icon_sz, font_sz, radius_px) = match size {
-        BtnSize::Compact => (30.0, 11.0, 13.5, 12.0, 7.0),
-        BtnSize::Regular => (36.0, 15.0, 15.0, 13.0, 8.0),
+        BtnSize::Compact => (32.0, 12.0, 14.0, 12.5, 7.0),
+        BtnSize::Regular => (36.0, 15.0, 15.0, 13.5, 8.0),
     };
 
     div()
@@ -343,22 +343,22 @@ pub fn status_pill(
         .flex()
         .items_center()
         .flex_none()
-        .h(px(22.0))
+        .h(px(24.0))
         .gap(px(6.0))
-        .px(px(9.0))
+        .px(px(10.0))
         .rounded_full()
         .bg(bg_color)
         .child(status_dot(dot_color, 6.5))
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(text_color)
                 .child(label.into()),
         )
 }
 
-/// Uniform 22px metadata pill (matches `status_pill` height & radius exactly!).
+/// Uniform 24px metadata pill (matches `status_pill` height & radius exactly!).
 pub fn meta_pill(
     label: impl Into<SharedString>,
     bg_color: Hsla,
@@ -368,13 +368,13 @@ pub fn meta_pill(
         .flex()
         .items_center()
         .flex_none()
-        .h(px(22.0))
-        .px(px(9.0))
+        .h(px(24.0))
+        .px(px(10.0))
         .rounded_full()
         .bg(bg_color)
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(text_color)
                 .child(label.into()),
@@ -403,10 +403,10 @@ where
         .flex()
         .items_center()
         .flex_none()
-        .h(px(32.0))
+        .h(px(36.0))
         .p(px(3.0))
-        .gap(px(2.0))
-        .rounded(px(8.0))
+        .gap(px(3.0))
+        .rounded(px(9.0))
         .bg(track_bg)
         .border_1()
         .border_color(border.opacity(0.75));
@@ -421,8 +421,8 @@ where
                 .items_center()
                 .justify_center()
                 .h_full()
-                .px(px(12.0))
-                .rounded(px(6.0))
+                .px(px(14.0))
+                .rounded(px(7.0))
                 .bg(if is_active {
                     active_bg
                 } else {
@@ -433,7 +433,7 @@ where
                 .on_click(move |_ev, window, cx| cb(val, window, cx))
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(px(13.5))
                         .font_weight(if is_active {
                             FontWeight::SEMIBOLD
                         } else {
@@ -493,14 +493,14 @@ pub fn page_header(
                 .gap(px(3.0))
                 .child(
                     div()
-                        .text_size(px(19.0))
+                        .text_size(px(20.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.neutral.text_1)
                         .child(title.into()),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(13.0))
                         .text_color(theme.neutral.text_3)
                         .child(subtitle.into()),
                 ),
@@ -546,7 +546,7 @@ pub fn sidebar_nav_row(
         .items_center()
         .justify_between()
         .w_full()
-        .h(px(34.0))
+        .h(px(36.0))
         .px(px(10.0))
         .rounded(px(8.0))
         .bg(bg)
@@ -558,10 +558,10 @@ pub fn sidebar_nav_row(
                 .flex()
                 .items_center()
                 .gap(px(9.0))
-                .child(Icon::new(icon).size_units(15.0).color(fg))
+                .child(Icon::new(icon).size_units(15.5).color(fg))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(px(13.5))
                         .font_weight(if active {
                             FontWeight::SEMIBOLD
                         } else {
@@ -651,14 +651,14 @@ pub fn setting_row(
                         .min_w_0()
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(px(14.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.neutral.text_1)
                                 .child(title.into()),
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(12.5))
                                 .text_color(theme.neutral.text_3)
                                 .child(desc.into()),
                         ),

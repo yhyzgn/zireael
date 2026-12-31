@@ -2521,14 +2521,14 @@ impl ZireaelApp {
                 .child(widgets::status_dot(host_fg, 6.0))
                 .child(
                     gpui::div()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(host_fg)
                         .child(host_label),
                 )
                 .child(
                     gpui::div()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(theme.neutral.text_3)
                         .child(host_detail),
                 ),
@@ -2676,7 +2676,7 @@ fn sb_action_item(
             })
             .child(
                 gpui::div()
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(fg)
                     .child(label.into()),
             ),

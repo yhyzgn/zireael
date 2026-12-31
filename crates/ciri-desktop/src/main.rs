@@ -51,14 +51,18 @@ fn main() {
     gpui_platform::application()
         .with_assets(IconAssetSource)
         .run(move |cx: &mut App| {
-            // Prefer static non-VF CJK sans-serif fonts so Liora's GPUI CosmicTextSystem/swash
-            // does not fall back to NotoSansCJK-VF.ttc's Thin(100) master on Linux.
+            // Prefer crisp static CJK/UI fonts across macOS/Windows/Linux and avoid
+            // falling back to Android's legacy `Droid Sans Fallback` or VF Thin(100) masters.
             let font_config = FontConfig::system().with_ui_families([
-                "WenQuanYi Micro Hei",
-                "Droid Sans Fallback",
-                "Microsoft YaHei",
                 "PingFang SC",
+                "Microsoft YaHei",
+                "MiSans",
+                "HarmonyOS Sans SC",
+                "Source Han Sans SC",
+                "WenQuanYi Micro Hei",
+                "LXGW WenKai",
                 "Noto Sans",
+                "Adwaita Sans",
             ]);
             init_liora_with_options(
                 cx,
