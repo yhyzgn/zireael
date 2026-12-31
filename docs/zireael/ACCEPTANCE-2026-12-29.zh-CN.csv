@@ -1,0 +1,19 @@
+﻿工单,场景编号,被控平台,场景,预期,构建与系统版本,主控端,实际路径,实际结果,被控额外点击次数,通过次数,总次数,恢复毫秒,脱敏证据位置,结论
+WIN-01,02,Windows,开机后延迟联网、未登录,验证注册和登录前各项实际能力，不用手开托盘,,,,,,,,,,待验证
+WIN-01,02,Windows,首次登录后,服务就绪，目标用户桌面可见且可输入,,,,,,,,,,待验证
+WIN-02,02,Windows,普通窗口与输入法,中英文、修饰键和断开释放均正确,,,,,,,,,,待验证
+WIN-03,02,Windows,主动远程锁屏,系统确认目标会话锁定；不得以请求发送或断线代替,,,,,,,,,,待验证
+WIN-03,02,Windows,断联与重连,按明确配置锁屏；重连不重复执行锁屏,,,,,,,,,,待验证
+WIN-04,01,Windows,提升窗口和受保护界面,准确反映限制，恢复后无误输入,,,,,,,,,,待验证
+LNX-01,03,Linux KDE Wayland,首次用户发起授权,弹窗可达、取消可返回、重新申请后实际可用,,,,,,,,,,待验证
+LNX-02,03,Linux KDE Wayland,有效授权下重连,可恢复的组合无额外现场点击，不重复弹窗,zireael-cli 0.1.0 / Fedora 45 KDE Wayland,本机 CLI（冷启动独立进程）,XDG RemoteDesktop v2 (multiple=true) + libpipewire-0.3,10/10 连续冷启动零弹窗 Rotated (devices=7, streams=2 DP-1+HDMI-A-1): min=27ms p50=28ms p95=43ms max=43ms; --clear-token重弹 Saved (2146ms),0,10,10,28,docs/zireael/PROGRESS.md,10次回归通过（待系统设置主动撤权与输入测试框）
+LNX-03,04,Linux GNOME Wayland,锁屏、重启和登录前后,分别记录会话能力，不串用户,,,,,,,,,,待验证
+LNX-03,04,Linux X11,睡眠恢复和用户切换,只允许预授权图形会话,,,,,,,,,,待验证
+UA-02,09,各支持环境,撤销、过期、换机后重连,旧许可不生效，重启后仍拒绝,zireael-cli 0.1.0 / Fedora 45 <-> Docker 隔离主控,zireael-cli (lf-docker-ctrl 独立身份),0600 access-policy.json + hbbs/hbbr 1.1.16 + Ed25519 指纹钉扎,MITM错误peer_fp拒连 + --allow-peer-fp拒收未信任主控 + 会话中实时policy-revoke立即下发RevokeNotice并停机(host_rc=0 ctrl_rc=1) + 重启后GrantRevoked持久拒绝 + policy-pause HostPolicyPaused拒连(rc=1); 系统设置撤权与TTL过期E2E待补,0,4,4,,docs/zireael/PROGRESS.md,身份钉扎、实时撤销与重启持久暂停已实测通过（待系统撤权/TTL过期E2E）
+UA-03,09,各支持环境,首次授权后全新连接,被控零额外确认，实际能看能输入,,,,,,,,,,待验证
+CROSS-01,05,Android,重连与系统终止分享,应用不重复申请，系统同意仍有效执行,,,,,,,,,,待验证
+CROSS-01,06,桌面,Android / iOS 主控,键鼠、中文、切屏可用,,,,,,,,,,待验证
+CROSS-01,07,各支持环境,文件与剪贴板,方向和目录受限，拒绝单项不影响其他任务,zireael 0.1.0 (zr-access + zr-gpui),zr-gpui FileOnly / Stage 控制中心,files_guard 白名单 + SHA-256 分块传输 + ClipboardRead/Write 策略门控,单测+加密TCP端到端验证通过：FileOnly自动剥离屏幕/键鼠、FilesSend/FilesReceive分向独立拒绝、../与软链逃逸拦截、加密上传SHA-256原子落盘；双机剪贴板交互待真机复核,0,5,5,,docs/zireael/PROGRESS.md,策略门控与加密FileOnly端到端测试通过（待双机实测剪贴板交互）
+CROSS-01,08,桌面,无显示器或无有效源,按实际源判定，不误报可控,,,,,,,,,,待验证
+CROSS-01,10,macOS / 补充平台,记录其余缺失能力,逐项给出复现、验证和替代动作,,,,,,,,,,待验证
+NET-01,09,各支持环境,原版与 Fork 交叉、强制中继和自动模式,分组报告成功率、首帧、卡顿与故障恢复,zireael 0.1.0 (gpui 0.2.2 Vulkan) + zireael-cli 0.1.0 / Fedora 45 <-> Docker 隔离主控 & 物理 Windows (LAN 172.16.103.126),zr-gpui / zireael-cli Linux / Windows exe,hbbs按ID会合 + hbbr 1.1.16 + X25519/ChaCha20-Poly1305 + OpenH264(P帧) + exact_tiles_v1 双模,双4K直连H.264首帧DP-1 114KB(enc 42ms dec 18ms e2e 90ms) + 秒切HDMI-A-1 74KB(64ms); 跨Docker hbbr H.264 P帧2.5KB(17ms) + 自动沉降真4K无损(diff_px=0); Docker 8/8全过(10帧4K增量p50=14ms); 纯Rust GPUI客户端(29MB仅6个ldd依赖)已构建待交互体感验证; Windows交叉包已更新5.2M,0,10,10,17,docs/zireael/PROGRESS.md,H.264+4K无损双模与Docker 8/8联调通过（纯Rust GPUI客户端已出包待真机窗口体感验证）

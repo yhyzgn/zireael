@@ -11,4 +11,4 @@ ENV CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc
 ENV AR_x86_64_pc_windows_gnu=x86_64-w64-mingw32-ar
 
 WORKDIR /src
-CMD ["cargo", "build", "--release", "--target", "x86_64-pc-windows-gnu", "-p", "sr-access", "-p", "sr-media", "-p", "sr-relay", "-p", "sr-cli"]
+CMD ["cargo", "build", "--release", "--target", "x86_64-pc-windows-gnu", "-p", "zr-access", "-p", "zr-media", "-p", "zr-relay", "-p", "zr-cli"]

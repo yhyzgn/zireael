@@ -1,11 +1,12 @@
 <p align="center">
-  <img src="res/starrift.svg" width="108" height="108" alt="星隙 · StarRift 虫洞星芒徽标">
+  <img src="res/zireael.svg" width="108" height="108" alt="飞燕 · Zireael 穿隙飞燕徽标">
 </p>
 
-<h1 align="center">星隙 · StarRift</h1>
+<h1 align="center">飞燕 · Zireael</h1>
 
 <p align="center">
-  <strong>折叠时空，桌面直达。</strong><br/>
+  读音 <code>/zɪˈreɪ.ɛl/</code>（兹-瑞-艾尔） · <strong>飞燕远程桌面 · Zireael Remote Desktop</strong><br/>
+  <strong>如燕穿隙，轻快直达远方桌面。</strong><br/>
   纯 Rust 原生 GPU 渲染、端到端加密的开源远程桌面 —— 零 WebView、零 Electron、零 Flutter。
 </p>
 
@@ -14,34 +15,34 @@
 </p>
 
 <p align="center">
-  <img src="res/starrift-banner.svg" width="100%" alt="星隙 StarRift 虫洞时空折叠远程桌面概念动图">
+  <img src="res/zireael-banner.svg" width="100%" alt="飞燕 Zireael 时空穿隙远程桌面概念动图">
 </p>
 
 ---
 
-**星隙（StarRift）** 是一款独立开发与维护的纯 Rust 开源远程桌面套件（`AGPL-3.0-only`）。基于 Zed **GPUI** 原生 GPU 渲染框架、**Wayland Desktop Portal v2**、直连 **`libpipewire-0.3`** 多屏采集、**OpenH264 + 4K 逐像素无损双模传输**以及 **`X25519 / HKDF-SHA256 / ChaCha20-Poly1305 / Ed25519`** 双向加密认证，在提供丝滑低延迟体验的同时，将安全控制权牢牢掌握在设备主人手中。
+**飞燕（Zireael，读音 `/zɪˈreɪ.ɛl/`）** 取自《猎魔人》女主角希里（Ciri）的精灵语名字，意为**「燕子」**——身负上古之血、能撕裂空间瞬间跨越距离，亦寓意轻快迅捷、来去自如。本项目是一款独立开发与维护的纯 Rust 开源远程桌面套件（`AGPL-3.0-only`），基于 Zed **GPUI** 原生 GPU 渲染框架、**Wayland Desktop Portal v2**、直连 **`libpipewire-0.3`** 多屏采集、**OpenH264 + 4K 逐像素无损双模传输**以及 **`X25519 / HKDF-SHA256 / ChaCha20-Poly1305 / Ed25519`** 双向加密认证，在提供丝滑低延迟体验的同时，将安全控制权牢牢掌握在设备主人手中。
 
 > 谁能连接、可以做什么、何时停止，始终由设备主人决定。
 
 ## 双模自适应媒体链路（动态示意）
 
 <p align="center">
-  <img src="res/starrift-pipeline.svg" width="100%" alt="星隙双模自适应媒体与零信任传输链路">
+  <img src="res/zireael-pipeline.svg" width="100%" alt="飞燕双模自适应媒体与零信任传输链路">
 </p>
 
 ## 部署架构图
 
-星隙同时支持**零服务端局域网直连（`TCP :21199`）**与**自建纯 Rust 中继服务端部署（`starrift-relay`，单文件约 `2.2 MB`，100% 兼容 `hbbs`/`hbbr` 1.1.16 协议，零人为限速）**。
+飞燕同时支持**零服务端局域网直连（`TCP :21199`）**与**自建纯 Rust 中继服务端部署（`zireael-relay`，单文件约 `2.2 MB`，100% 兼容 `hbbs`/`hbbr` 1.1.16 协议，零人为限速）**。
 
 ```mermaid
 flowchart LR
     subgraph ClientSide["主控端 (Linux / Windows / macOS)"]
-        UI["starrift (GPUI 原生客户端)"]
-        CLI["starrift-cli (命令行工具)"]
+        UI["zireael (GPUI 原生客户端)"]
+        CLI["zireael-cli (命令行工具)"]
     end
 
     subgraph RelayNode["自建中继服务端 (Docker / 裸机单二进制)"]
-        RS["starrift-relay (~2.2 MB 纯 Rust)\nUDP/TCP 21116 会合信令\nTCP 21115 在线状态探测\nTCP 21117 零限速数据中继"]
+        RS["zireael-relay (~2.2 MB 纯 Rust)\nUDP/TCP 21116 会合信令\nTCP 21115 在线状态探测\nTCP 21117 零限速数据中继"]
     end
 
     subgraph HostSide["被控端 (Wayland Portal v2 + PipeWire)"]
@@ -65,9 +66,9 @@ flowchart LR
 ```mermaid
 sequenceDiagram
     autonumber
-    participant C as 主控端 (starrift)
-    participant R as 自建中继 starrift-relay (可选)
-    participant H as 被控端 (starrift / starrift-cli)
+    participant C as 主控端 (zireael)
+    participant R as 自建中继 zireael-relay (可选)
+    participant H as 被控端 (zireael / zireael-cli)
 
     C->>R: RequestRelay (设备识别码 + 访问密钥)
     R-->>H: 中继配对 (仅透传密文流)
@@ -94,7 +95,7 @@ sequenceDiagram
 - **多屏隐私幕布与宿主防护**：
   - 支持全屏多显示器**隐私幕布**（内置护眼暗幕 / 自动独立备份的自定义壁纸库与大图预览 / 实时本地时钟 / 支持 `Esc`、固定密码或独立解锁密码解锁），并支持系统级 DPMS 物理息屏。
   - 受控期间自动开启 OS 防空闲息屏/休眠抑制，支持接入静音与断开自动锁屏。
-- **纯 Rust 零限速自研中继服务端（`starrift-relay`）**：单个约 `2.2 MB` 的纯 Rust 二进制即可替代 `hbbs` + `hbbr` + `s6` + `SQLite`，100% 线协议兼容 `hbbs`/`hbbr` 1.1.16（实测 4K 中继吞吐 `779 MB/s` / `p50 1.9ms`，对比上游 `hbbr` `16.2 MB/s` / `104ms`）。
+- **纯 Rust 零限速自研中继服务端（`zireael-relay`）**：单个约 `2.2 MB` 的纯 Rust 二进制即可替代 `hbbs` + `hbbr` + `s6` + `SQLite`，100% 线协议兼容 `hbbs`/`hbbr` 1.1.16（实测 4K 中继吞吐 `779 MB/s` / `p50 1.9ms`，对比上游 `hbbr` `16.2 MB/s` / `104ms`）。
 
 ## 跨平台支持现状
 
@@ -117,47 +118,47 @@ cargo test --workspace
 # 编译并安装到 ~/.local/bin 与系统桌面菜单 (.desktop + SVG 图标)
 ./scripts/install-linux.sh
 
-# 启动星隙桌面客户端（可加 SR_TIMING=1 输出逐帧端到端延迟）
-starrift
+# 启动飞燕桌面客户端（可加 ZR_TIMING=1 输出逐帧端到端延迟）
+zireael
 
-# 打 Linux x86_64 发行包 -> dist/starrift-linux-x86_64.tar.gz
+# 打 Linux x86_64 发行包 -> dist/zireael-linux-x86_64.tar.gz
 ./scripts/package-linux.sh
 
-# 交叉编译 Windows x86_64 CLI -> dist/windows/starrift-cli.exe
+# 交叉编译 Windows x86_64 CLI -> dist/windows/zireael-cli.exe
 ./scripts/build-windows.sh
 ```
 
-### 自建纯 Rust 会合 + 中继服务端（`starrift-relay`）
+### 自建纯 Rust 会合 + 中继服务端（`zireael-relay`）
 
 ```bash
 # 直接运行
-starrift-relay --advertise-relay <server-ip>:21117 --key <your-shared-key>
+zireael-relay --advertise-relay <server-ip>:21117 --key <your-shared-key>
 
 # 或通过 Docker Compose 一键部署
-SR_ADVERTISE_RELAY=<server-ip>:21117 SR_RELAY_KEY=<your-shared-key> \
-  docker compose -f docs/starrift/compose.starrift-relay.yaml up -d --build
+SR_ADVERTISE_RELAY=<server-ip>:21117 ZR_RELAY_KEY=<your-shared-key> \
+  docker compose -f docs/zireael/compose.zireael-relay.yaml up -d --build
 ```
 
 ## 工作区架构
 
-9-crate 纯 Rust 工作区（全局 `warnings = "deny"`，除极简 FFI 桥接 `sr-wayland-grab` 外全仓 `unsafe_code = "forbid"`）：
+9-crate 纯 Rust 工作区（全局 `warnings = "deny"`，除极简 FFI 桥接 `zr-wayland-grab` 外全仓 `unsafe_code = "forbid"`）：
 
-- `crates/sr-gpui` — 原生桌面客户端 `starrift`（GPUI 工作台、局域网直连/中继连接、设备管理、文件传输、多屏隐私幕布、系统托盘常驻与 Stage 浮动控制中心）。
-- `crates/sr-cli` — 跨平台命令行工具 `starrift-cli`（无头宿主服务、连接测试、配置导入、策略控制与端到端基准测试）。
-- `crates/sr-relay-server` — 纯 Rust 零限速会合+中继服务端 `starrift-relay`（100% 兼容 `hbbs`/`hbbr` 1.1.16 协议）。
-- `crates/sr-access` — `UA-01`/`UA-02` 能力交集评估、`0600` 原子策略持久化、认证锁定与文件白名单防逃逸守卫。
-- `crates/sr-media` — OpenH264 实时 P 帧 + `exact_tiles_v1` 4K 无损双模编解码与二进制线协议。
-- `crates/sr-relay` — 会合客户端与 `X25519` / `HKDF-SHA256` / `ChaCha20-Poly1305` / `Ed25519` 双向钉扎加密通道。
-- `crates/sr-wayland` — 纯 `zbus` XDG Desktop Portal `RemoteDesktop` v2 多屏令牌持久轮换与键鼠滚轮注入。
-- `crates/sr-wayland-grab` — 隔离的 Wayland 快捷键独占、指针约束与右 Ctrl 即时释放桥接。
-- `crates/sr-capture` — `libpipewire-0.3` 单连接多屏丢旧取新抓帧与并行色彩转换。
+- `crates/zr-gpui` — 原生桌面客户端 `zireael`（GPUI 工作台、局域网直连/中继连接、设备管理、文件传输、多屏隐私幕布、系统托盘常驻与 Stage 浮动控制中心）。
+- `crates/zr-cli` — 跨平台命令行工具 `zireael-cli`（无头宿主服务、连接测试、配置导入、策略控制与端到端基准测试）。
+- `crates/zr-relay-server` — 纯 Rust 零限速会合+中继服务端 `zireael-relay`（100% 兼容 `hbbs`/`hbbr` 1.1.16 协议）。
+- `crates/zr-access` — `UA-01`/`UA-02` 能力交集评估、`0600` 原子策略持久化、认证锁定与文件白名单防逃逸守卫。
+- `crates/zr-media` — OpenH264 实时 P 帧 + `exact_tiles_v1` 4K 无损双模编解码与二进制线协议。
+- `crates/zr-relay` — 会合客户端与 `X25519` / `HKDF-SHA256` / `ChaCha20-Poly1305` / `Ed25519` 双向钉扎加密通道。
+- `crates/zr-wayland` — 纯 `zbus` XDG Desktop Portal `RemoteDesktop` v2 多屏令牌持久轮换与键鼠滚轮注入。
+- `crates/zr-wayland-grab` — 隔离的 Wayland 快捷键独占、指针约束与右 Ctrl 即时释放桥接。
+- `crates/zr-capture` — `libpipewire-0.3` 单连接多屏丢旧取新抓帧与并行色彩转换。
 
 ## 相关文档
 
-- [产品与技术设计](docs/starrift/README.md)
-- [工程进展表](docs/starrift/PROGRESS.md)
-- [验收清单](docs/starrift/ACCEPTANCE-2026-12-29.zh-CN.csv)
-- [Liora UI 性能与上游 Issue 跟踪](docs/starrift/LIORA-PERF-NOTES.md)
+- [产品与技术设计](docs/zireael/README.md)
+- [工程进展表](docs/zireael/PROGRESS.md)
+- [验收清单](docs/zireael/ACCEPTANCE-2026-12-29.zh-CN.csv)
+- [Liora UI 性能与上游 Issue 跟踪](docs/zireael/LIORA-PERF-NOTES.md)
 
 ## 开源许可证
 

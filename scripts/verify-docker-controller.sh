@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="${BIN:-$ROOT/target/release/starrift-cli}"
+BIN="${BIN:-$ROOT/target/release/zireael-cli}"
 HBBS="${HBBS:-172.16.103.126:21116}"
 RELAY="${RELAY:-172.16.103.126:21117}"
 RELAY_KEY="${RELAY_KEY:-RCAk3+nz556ZC+k8rnX1wopRsCnthla7uoThkoWbHzY=}"
@@ -26,16 +26,16 @@ cat >"$TMPD/profile.json" <<EOF
   "hbbs": "$HBBS",
   "relay": "$RELAY",
   "relay_key": "$RELAY_KEY",
-  "peer_id": "sr-docker-target",
+  "peer_id": "zr-docker-target",
   "peer_fp": "$HOST_FP"
 }
 EOF
 
-docker_sr() {
+docker_zr() {
   docker run --rm -i \
     --user "$(id -u):$(id -g)" \
-    --hostname sr-docker-ctrl \
-    -v "$BIN:/usr/local/bin/starrift-cli:ro" \
+    --hostname zr-docker-ctrl \
+    -v "$BIN:/usr/local/bin/zireael-cli:ro" \
     -v "$TMPD/ctrl-state:/state" \
     -v "$TMPD/profile.json:/tmp/profile.json:ro" \
     -v /lib64/libpipewire-0.3.so.0:/opt/host-lib/libpipewire-0.3.so.0:ro \
@@ -45,7 +45,7 @@ docker_sr() {
     -v /lib64/ld-linux-x86-64.so.2:/opt/host-lib/ld-linux-x86-64.so.2:ro \
     -e HOME=/state \
     "$IMAGE" \
-    /opt/host-lib/ld-linux-x86-64.so.2 --library-path /opt/host-lib /usr/local/bin/starrift-cli "$@"
+    /opt/host-lib/ld-linux-x86-64.so.2 --library-path /opt/host-lib /usr/local/bin/zireael-cli "$@"
 }
 
 start_host() {
@@ -63,7 +63,7 @@ start_host() {
   sleep 0.3
 }
 
-CTRL_FP="$(docker_sr host-info --identity-file /state/controller-identity.key | python3 -c 'import sys,json; print(json.load(sys.stdin)["host_fp"])')"
+CTRL_FP="$(docker_zr host-info --identity-file /state/controller-identity.key | python3 -c 'import sys,json; print(json.load(sys.stdin)["host_fp"])')"
 echo "host_fp=$HOST_FP"
 echo "docker_ctrl_fp=$CTRL_FP"
 if [[ "$CTRL_FP" == "$HOST_FP" ]]; then
@@ -72,14 +72,14 @@ if [[ "$CTRL_FP" == "$HOST_FP" ]]; then
 fi
 
 echo "=== [1/8] Docker controller check-profile + import-config ==="
-docker_sr import-config --file /tmp/profile.json --dest /state/.local/state/starrift/profile.json >/dev/null
-docker_sr check-profile --profile /state/.local/state/starrift/profile.json
+docker_zr import-config --file /tmp/profile.json --dest /state/.local/state/zireael/profile.json >/dev/null
+docker_zr check-profile --profile /state/.local/state/zireael/profile.json
 
 echo "=== [2/8] MITM fail-closed: Docker controller with wrong peer_fp ==="
-ID_MITM="sr-d-mitm-$$"
+ID_MITM="zr-d-mitm-$$"
 start_host "$ID_MITM" "$TMPD/mitm.err" --accept-any-once
 set +e
-docker_sr connect --hbbs "$HBBS" --peer-id "$ID_MITM" --relay "$RELAY" --relay-key "$RELAY_KEY" --peer-fp "$WRONG_FP" --identity-file /state/controller-identity.key --frames 1 >"$TMPD/mitm.out" 2>"$TMPD/mitm-c.err"
+docker_zr connect --hbbs "$HBBS" --peer-id "$ID_MITM" --relay "$RELAY" --relay-key "$RELAY_KEY" --peer-fp "$WRONG_FP" --identity-file /state/controller-identity.key --frames 1 >"$TMPD/mitm.out" 2>"$TMPD/mitm-c.err"
 MITM_C_RC=$?
 wait "$HOST_PID"
 MITM_H_RC=$?
@@ -92,10 +92,10 @@ fi
 cat "$TMPD/mitm-c.err"
 
 echo "=== [3/8] Host pinned allow-list rejects untrusted key ==="
-ID_DENY="sr-d-deny-$$"
+ID_DENY="zr-d-deny-$$"
 start_host "$ID_DENY" "$TMPD/deny.err" --allow-peer-fp "$WRONG_FP"
 set +e
-docker_sr connect --hbbs "$HBBS" --peer-id "$ID_DENY" --relay "$RELAY" --relay-key "$RELAY_KEY" --peer-fp "$HOST_FP" --identity-file /state/controller-identity.key --frames 1 >"$TMPD/deny.out" 2>"$TMPD/deny-c.err"
+docker_zr connect --hbbs "$HBBS" --peer-id "$ID_DENY" --relay "$RELAY" --relay-key "$RELAY_KEY" --peer-fp "$HOST_FP" --identity-file /state/controller-identity.key --frames 1 >"$TMPD/deny.out" 2>"$TMPD/deny-c.err"
 DENY_C_RC=$?
 wait "$HOST_PID"
 DENY_H_RC=$?
@@ -107,9 +107,9 @@ if [[ "$DENY_C_RC" -eq 0 || "$DENY_H_RC" -eq 0 ]]; then
 fi
 
 echo "=== [4/8] Host pinned to docker_ctrl_fp: 10-frame 4K DP-1 benchmark ==="
-ID_BENCH="sr-d-bench-$$"
+ID_BENCH="zr-d-bench-$$"
 start_host "$ID_BENCH" "$TMPD/bench.err" --allow-peer-fp "$CTRL_FP" --allow-input
-docker_sr connect --hbbs "$HBBS" --peer-id "$ID_BENCH" --relay "$RELAY" --relay-key "$RELAY_KEY" --peer-fp "$HOST_FP" --identity-file /state/controller-identity.key --frames 10 >"$TMPD/bench.out"
+docker_zr connect --hbbs "$HBBS" --peer-id "$ID_BENCH" --relay "$RELAY" --relay-key "$RELAY_KEY" --peer-fp "$HOST_FP" --identity-file /state/controller-identity.key --frames 10 >"$TMPD/bench.out"
 BENCH_C_RC=$?
 wait "$HOST_PID"
 BENCH_H_RC=$?
@@ -129,14 +129,14 @@ assert all(f["diff_px"] == 0 for f in fs)
 PY
 
 echo "=== [5/8] Docker --viewer-stream: DP-1 -> pointer_abs -> HDMI-A-1 -> stop ==="
-ID_VW="sr-d-viewer-$$"
+ID_VW="zr-d-viewer-$$"
 start_host "$ID_VW" "$TMPD/vw.err" --allow-peer-fp "$CTRL_FP" --allow-input
 python3 - "$TMPD" "$BIN" "$HBBS" "$ID_VW" "$RELAY" "$RELAY_KEY" "$HOST_FP" "$IMAGE" "$(id -u):$(id -g)" <<'PY'
 import json, struct, subprocess, sys
 tmpd, bin_p, hbbs, pid, relay, key, fp, image, uid_gid = sys.argv[1:10]
 cmd = [
-    "docker", "run", "--rm", "-i", "--user", uid_gid, "--hostname", "sr-docker-ctrl",
-    "-v", f"{bin_p}:/usr/local/bin/starrift-cli:ro",
+    "docker", "run", "--rm", "-i", "--user", uid_gid, "--hostname", "zr-docker-ctrl",
+    "-v", f"{bin_p}:/usr/local/bin/zireael-cli:ro",
     "-v", f"{tmpd}/ctrl-state:/state",
     "-v", "/lib64/libpipewire-0.3.so.0:/opt/host-lib/libpipewire-0.3.so.0:ro",
     "-v", "/lib64/libgcc_s.so.1:/opt/host-lib/libgcc_s.so.1:ro",
@@ -146,7 +146,7 @@ cmd = [
     "-e", "HOME=/state",
     image,
     "/opt/host-lib/ld-linux-x86-64.so.2", "--library-path", "/opt/host-lib",
-    "/usr/local/bin/starrift-cli",
+    "/usr/local/bin/zireael-cli",
     "connect", "--hbbs", hbbs, "--peer-id", pid, "--relay", relay, "--relay-key", key,
     "--peer-fp", fp, "--identity-file", "/state/controller-identity.key",
     "--frames", "0", "--viewer-stream",
@@ -208,9 +208,9 @@ cat "$TMPD/vw.err"
 
 echo "=== [6/8] 3 consecutive cold-start reconnects from Docker controller ==="
 for i in 1 2 3; do
-  ID_R="sr-d-reconn-$i-$$"
+  ID_R="zr-d-reconn-$i-$$"
   start_host "$ID_R" "$TMPD/reconn-$i.err" --allow-peer-fp "$CTRL_FP" --allow-input
-  docker_sr connect --hbbs "$HBBS" --peer-id "$ID_R" --relay "$RELAY" --relay-key "$RELAY_KEY" --peer-fp "$HOST_FP" --identity-file /state/controller-identity.key --frames 2 >"$TMPD/reconn-$i.out"
+  docker_zr connect --hbbs "$HBBS" --peer-id "$ID_R" --relay "$RELAY" --relay-key "$RELAY_KEY" --peer-fp "$HOST_FP" --identity-file /state/controller-identity.key --frames 2 >"$TMPD/reconn-$i.out"
   RC_C=$?
   wait "$HOST_PID"
   RC_H=$?
@@ -222,14 +222,14 @@ for i in 1 2 3; do
 done
 
 echo "=== [7/8] Live mid-session revocation terminates host & notifies controller ==="
-ID_REV="sr-d-revoke-$$"
+ID_REV="zr-d-revoke-$$"
 start_host "$ID_REV" "$TMPD/rev.err" --allow-peer-fp "$CTRL_FP" --allow-input
 python3 - "$TMPD" "$BIN" "$HBBS" "$ID_REV" "$RELAY" "$RELAY_KEY" "$HOST_FP" "$CTRL_FP" "$IMAGE" "$(id -u):$(id -g)" <<'PY'
 import json, struct, subprocess, sys
 tmpd, bin_p, hbbs, pid, relay, key, fp, ctrl_fp, image, uid_gid = sys.argv[1:11]
 cmd = [
-    "docker", "run", "--rm", "-i", "--user", uid_gid, "--hostname", "sr-docker-ctrl",
-    "-v", f"{bin_p}:/usr/local/bin/starrift-cli:ro",
+    "docker", "run", "--rm", "-i", "--user", uid_gid, "--hostname", "zr-docker-ctrl",
+    "-v", f"{bin_p}:/usr/local/bin/zireael-cli:ro",
     "-v", f"{tmpd}/ctrl-state:/state",
     "-v", "/lib64/libpipewire-0.3.so.0:/opt/host-lib/libpipewire-0.3.so.0:ro",
     "-v", "/lib64/libgcc_s.so.1:/opt/host-lib/libgcc_s.so.1:ro",
@@ -239,7 +239,7 @@ cmd = [
     "-e", "HOME=/state",
     image,
     "/opt/host-lib/ld-linux-x86-64.so.2", "--library-path", "/opt/host-lib",
-    "/usr/local/bin/starrift-cli",
+    "/usr/local/bin/zireael-cli",
     "connect", "--hbbs", hbbs, "--peer-id", pid, "--relay", relay, "--relay-key", key,
     "--peer-fp", fp, "--identity-file", "/state/controller-identity.key",
     "--frames", "0", "--viewer-stream",
@@ -287,10 +287,10 @@ cat "$TMPD/rev.err"
 grep -q '"event":"session_revoked"' "$TMPD/rev.err"
 
 echo "=== [8/8] Post-restart fail-closed: revoked peer & global pause persist ==="
-ID_AFTER="sr-d-after-$$"
+ID_AFTER="zr-d-after-$$"
 start_host "$ID_AFTER" "$TMPD/after.err" --allow-peer-fp "$CTRL_FP" --allow-input
 set +e
-docker_sr connect --hbbs "$HBBS" --peer-id "$ID_AFTER" --relay "$RELAY" --relay-key "$RELAY_KEY" --peer-fp "$HOST_FP" --identity-file /state/controller-identity.key --frames 1 >"$TMPD/after.out" 2>"$TMPD/after-c.err"
+docker_zr connect --hbbs "$HBBS" --peer-id "$ID_AFTER" --relay "$RELAY" --relay-key "$RELAY_KEY" --peer-fp "$HOST_FP" --identity-file /state/controller-identity.key --frames 1 >"$TMPD/after.out" 2>"$TMPD/after-c.err"
 AFTER_C_RC=$?
 wait "$HOST_PID"
 AFTER_H_RC=$?
@@ -304,7 +304,7 @@ fi
 
 "$BIN" policy-pause --policy-file "$TMPD/policy.json" --paused true >/dev/null
 set +e
-"$BIN" host --hbbs "$HBBS" --id "sr-d-paused-$$" --relay "$RELAY" --relay-key "$RELAY_KEY" --policy-file "$TMPD/policy.json" --accept-any-once --max-frames 1 2>"$TMPD/paused.err"
+"$BIN" host --hbbs "$HBBS" --id "zr-d-paused-$$" --relay "$RELAY" --relay-key "$RELAY_KEY" --policy-file "$TMPD/policy.json" --accept-any-once --max-frames 1 2>"$TMPD/paused.err"
 PAUSED_H_RC=$?
 set -e
 echo "paused_host_rc=$PAUSED_H_RC"

@@ -1,0 +1,37 @@
+name: Zireael Windows Build (manual)
+
+# Manual only: never auto-runs on push/tag and never publishes releases or touches upstream.
+on:
+  workflow_dispatch:
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Setup Rust (MSVC)
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Test and build pure-Rust zireael-cli.exe and zireael.exe
+        run: |
+          cargo test -p zr-access -p zr-media -p zr-relay -p zr-cli
+          cargo build --release --target x86_64-pc-windows-msvc -p zr-cli -p zr-gpui
+
+      - name: Package Windows zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-win | Out-Null
+          Copy-Item target\x86_64-pc-windows-msvc\release\zireael-cli.exe dist-win\zireael-cli.exe
+          Copy-Item target\x86_64-pc-windows-msvc\release\zireael.exe dist-win\zireael.exe
+          Compress-Archive -Path dist-win\* -DestinationPath zireael-windows-x64.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4463f47e76e6d2 # v4
+        with:
+          name: zireael-windows-x64
+          path: zireael-windows-x64.zip

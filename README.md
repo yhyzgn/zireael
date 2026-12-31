@@ -1,12 +1,13 @@
 <p align="center">
-  <img src="res/starrift.svg" width="108" height="108" alt="StarRift — Wormhole Spacetime Rift Emblem">
+  <img src="res/zireael.svg" width="108" height="108" alt="Zireael (飞燕) — Swallow Soaring Through a Spacetime Rift">
 </p>
 
-<h1 align="center">StarRift · 星隙</h1>
+<h1 align="center">Zireael · 飞燕</h1>
 
 <p align="center">
-  <strong>Fold the distance between desktops.</strong><br/>
-  Pure-Rust, GPU-native, end-to-end encrypted remote desktop — zero WebView, zero Electron, zero Flutter.
+  <code>/zɪˈreɪ.ɛl/</code> (<em>zih-RAY-el</em>) · <strong>Zireael Remote Desktop · 飞燕远程桌面</strong><br/>
+  <strong>Swift as a swallow across space — pure-Rust, GPU-native, end-to-end encrypted remote desktop.</strong><br/>
+  Zero WebView, zero Electron, zero Flutter.
 </p>
 
 <p align="center">
@@ -14,34 +15,34 @@
 </p>
 
 <p align="center">
-  <img src="res/starrift-banner.svg" width="100%" alt="StarRift Concept Diagram — Animated Wormhole Remote Desktop">
+  <img src="res/zireael-banner.svg" width="100%" alt="Zireael Concept Diagram — Swallow Spacetime Remote Desktop">
 </p>
 
 ---
 
-**StarRift** is an independent, open-source remote desktop suite written in pure Rust (`AGPL-3.0-only`). Built on Zed's **GPUI** GPU-accelerated rendering engine, **Wayland Desktop Portal v2**, direct **`libpipewire-0.3`** capture, a dual-mode **OpenH264 + 4K bit-exact lossless** media pipeline, and **X25519 / HKDF-SHA256 / ChaCha20-Poly1305 / Ed25519** mutual identity pinning, StarRift delivers ultra-low-latency desktop control with strict host-side security boundaries.
+**Zireael** (*"Swallow"* in Elder Speech — the Elvish name of Cirilla from *The Witcher*, whose Elder Blood lets her tear through space and leap effortlessly between worlds) is an independent, open-source remote desktop suite written in pure Rust (`AGPL-3.0-only`). Built on Zed's **GPUI** GPU-accelerated rendering engine, **Wayland Desktop Portal v2**, direct **`libpipewire-0.3`** capture, a dual-mode **OpenH264 + 4K bit-exact lossless** media pipeline, and **X25519 / HKDF-SHA256 / ChaCha20-Poly1305 / Ed25519** mutual identity pinning, Zireael delivers ultra-low-latency desktop control with strict host-side security boundaries.
 
 > Who can connect, what they can do, and when access ends — always stays in the device owner's hands.
 
 ## Dual-Mode Adaptive Media Pipeline
 
 <p align="center">
-  <img src="res/starrift-pipeline.svg" width="100%" alt="StarRift Dual-Mode Media Pipeline">
+  <img src="res/zireael-pipeline.svg" width="100%" alt="Zireael Dual-Mode Media Pipeline">
 </p>
 
 ## Deployment Architecture
 
-StarRift supports both **zero-server LAN direct connections** (`TCP :21199`) and **self-hosted relay deployment** using our pure-Rust `starrift-relay` (`~2.2 MB` single binary, 100% wire-compatible with `hbbs`/`hbbr` 1.1.16, zero artificial bandwidth throttling).
+Zireael supports both **zero-server LAN direct connections** (`TCP :21199`) and **self-hosted relay deployment** using our pure-Rust `zireael-relay` (`~2.2 MB` single binary, 100% wire-compatible with `hbbs`/`hbbr` 1.1.16, zero artificial bandwidth throttling).
 
 ```mermaid
 flowchart LR
     subgraph ClientSide["Controller (Linux / Windows / macOS)"]
-        UI["starrift (GPUI Native)"]
-        CLI["starrift-cli"]
+        UI["zireael (GPUI Native)"]
+        CLI["zireael-cli"]
     end
 
     subgraph RelayNode["Self-Hosted Relay Server (Docker / Bare Metal)"]
-        RS["starrift-relay (~2.2 MB Rust)\nUDP/TCP 21116 Rendezvous\nTCP 21115 Online Check\nTCP 21117 Zero-Throttle Relay"]
+        RS["zireael-relay (~2.2 MB Rust)\nUDP/TCP 21116 Rendezvous\nTCP 21115 Online Check\nTCP 21117 Zero-Throttle Relay"]
     end
 
     subgraph HostSide["Host Machine (Wayland Portal v2 + PipeWire)"]
@@ -65,9 +66,9 @@ flowchart LR
 ```mermaid
 sequenceDiagram
     autonumber
-    participant C as Controller (starrift)
-    participant R as starrift-relay (optional)
-    participant H as Host (starrift / starrift-cli)
+    participant C as Controller (zireael)
+    participant R as zireael-relay (optional)
+    participant H as Host (zireael / zireael-cli)
 
     C->>R: RequestRelay (Device ID + Access Key)
     R-->>H: Relay Pairing (Ciphertext Pipe)
@@ -94,7 +95,7 @@ sequenceDiagram
 - **Privacy Screen & Host Guard**:
   - Fullscreen multi-monitor **Privacy Curtain** (built-in dark shield, managed wallpaper library with SHA-256 deduplication & lightbox preview, live clock, and `Esc` / Fixed / Independent password unlock) or OS hardware DPMS blanking.
   - Automatic OS idle/sleep inhibition while controlled, optional audio mute on connect, and lock-on-disconnect.
-- **Pure-Rust Zero-Throttling Relay Server (`starrift-relay`)**: Single `~2.2 MB` binary replacing `hbbs` + `hbbr` + `s6` + `SQLite` with 100% `hbbs`/`hbbr` 1.1.16 wire compatibility (`779 MB/s` / `p50 1.9ms` 4K relay throughput in local benchmarks vs `16.2 MB/s` / `104ms` upstream `hbbr`).
+- **Pure-Rust Zero-Throttling Relay Server (`zireael-relay`)**: Single `~2.2 MB` binary replacing `hbbs` + `hbbr` + `s6` + `SQLite` with 100% `hbbs`/`hbbr` 1.1.16 wire compatibility (`779 MB/s` / `p50 1.9ms` 4K relay throughput in local benchmarks vs `16.2 MB/s` / `104ms` upstream `hbbr`).
 
 ## Cross-Platform Support
 
@@ -117,48 +118,48 @@ cargo test --workspace
 # Build release binaries and install to ~/.local/bin + desktop app menu (.desktop + SVG icon)
 ./scripts/install-linux.sh
 
-# Launch the native desktop client (set SR_TIMING=1 for per-frame latency telemetry)
-starrift
+# Launch the native desktop client (set ZR_TIMING=1 for per-frame latency telemetry)
+zireael
 
-# Build Linux x86_64 tarball -> dist/starrift-linux-x86_64.tar.gz
+# Build Linux x86_64 tarball -> dist/zireael-linux-x86_64.tar.gz
 ./scripts/package-linux.sh
 
-# Cross-compile Windows x86_64 CLI -> dist/windows/starrift-cli.exe
+# Cross-compile Windows x86_64 CLI -> dist/windows/zireael-cli.exe
 ./scripts/build-windows.sh
 ```
 
-### Self-Hosted Relay Server (`starrift-relay`)
+### Self-Hosted Relay Server (`zireael-relay`)
 
 ```bash
 # Run directly
-starrift-relay --advertise-relay <server-ip>:21117 --key <your-shared-key>
+zireael-relay --advertise-relay <server-ip>:21117 --key <your-shared-key>
 
 # Or deploy via Docker Compose
-SR_ADVERTISE_RELAY=<server-ip>:21117 SR_RELAY_KEY=<your-shared-key> \
-  docker compose -f docs/starrift/compose.starrift-relay.yaml up -d --build
+SR_ADVERTISE_RELAY=<server-ip>:21117 ZR_RELAY_KEY=<your-shared-key> \
+  docker compose -f docs/zireael/compose.zireael-relay.yaml up -d --build
 ```
 
 ## Workspace Architecture
 
-9-crate pure-Rust workspace (`warnings = "deny"`, `unsafe_code = "forbid"` in all crates except the minimal `sr-wayland-grab` FFI bridge):
+9-crate pure-Rust workspace (`warnings = "deny"`, `unsafe_code = "forbid"` in all crates except the minimal `zr-wayland-grab` FFI bridge):
 
-- `crates/sr-gpui` — Native desktop client (`starrift`): GPUI workbench, LAN direct & relay connect, device book, `FileOnly` transfer, privacy curtain, tray resident runtime, and Stage Control Center.
-- `crates/sr-cli` — Headless CLI (`starrift-cli`) for hosting, connecting, profile import, policy control, and automated E2E benchmarks.
-- `crates/sr-relay-server` — Pure-Rust rendezvous + relay server (`starrift-relay`), wire-compatible with `hbbs`/`hbbr` 1.1.16.
-- `crates/sr-access` — Capability intersection (`UA-01`/`UA-02`), fail-closed `0600` policy persistence, auth lockout, and `files_guard` whitelist path containment.
-- `crates/sr-media` — Dual-mode OpenH264 P-frame + `exact_tiles_v1` 4K lossless codec and session wire protocol.
-- `crates/sr-relay` — Rendezvous client + `X25519` / `HKDF-SHA256` / `ChaCha20-Poly1305` / `Ed25519` pinned encrypted channel.
-- `crates/sr-wayland` — Pure `zbus` XDG Desktop Portal `RemoteDesktop` v2 multi-monitor token persistence/rotation and input injection.
-- `crates/sr-wayland-grab` — Isolated Wayland shortcut-inhibit, pointer-confine, and Right-Ctrl release bridge.
-- `crates/sr-capture` — Direct `libpipewire-0.3` single-connection multi-monitor drop-stale capture with parallel BGRx→RGB24 normalization.
+- `crates/zr-gpui` — Native desktop client (`zireael`): GPUI workbench, LAN direct & relay connect, device book, `FileOnly` transfer, privacy curtain, tray resident runtime, and Stage Control Center.
+- `crates/zr-cli` — Headless CLI (`zireael-cli`) for hosting, connecting, profile import, policy control, and automated E2E benchmarks.
+- `crates/zr-relay-server` — Pure-Rust rendezvous + relay server (`zireael-relay`), wire-compatible with `hbbs`/`hbbr` 1.1.16.
+- `crates/zr-access` — Capability intersection (`UA-01`/`UA-02`), fail-closed `0600` policy persistence, auth lockout, and `files_guard` whitelist path containment.
+- `crates/zr-media` — Dual-mode OpenH264 P-frame + `exact_tiles_v1` 4K lossless codec and session wire protocol.
+- `crates/zr-relay` — Rendezvous client + `X25519` / `HKDF-SHA256` / `ChaCha20-Poly1305` / `Ed25519` pinned encrypted channel.
+- `crates/zr-wayland` — Pure `zbus` XDG Desktop Portal `RemoteDesktop` v2 multi-monitor token persistence/rotation and input injection.
+- `crates/zr-wayland-grab` — Isolated Wayland shortcut-inhibit, pointer-confine, and Right-Ctrl release bridge.
+- `crates/zr-capture` — Direct `libpipewire-0.3` single-connection multi-monitor drop-stale capture with parallel BGRx→RGB24 normalization.
 
 ## Documentation
 
-- [Product & Technical Design (zh-CN)](docs/starrift/README.md)
-- [Engineering Progress](docs/starrift/PROGRESS.md)
-- [Acceptance Checklist](docs/starrift/ACCEPTANCE-2026-12-29.zh-CN.csv)
-- [Liora UI Performance & Upstream Issue Notes](docs/starrift/LIORA-PERF-NOTES.md)
+- [Product & Technical Design (zh-CN)](docs/zireael/README.md)
+- [Engineering Progress](docs/zireael/PROGRESS.md)
+- [Acceptance Checklist](docs/zireael/ACCEPTANCE-2026-12-29.zh-CN.csv)
+- [Liora UI Performance & Upstream Issue Notes](docs/zireael/LIORA-PERF-NOTES.md)
 
 ## License
 
-Licensed under [AGPL-3.0-only](LICENCE). StarRift is an independently developed and maintained open-source project.
+Licensed under [AGPL-3.0-only](LICENCE). Zireael is an independently developed and maintained open-source project.

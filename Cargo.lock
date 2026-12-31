@@ -6002,146 +6002,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sr-access"
-version = "0.1.0"
-dependencies = [
- "hex",
- "rand 0.8.8",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.27",
-]
-
-[[package]]
-name = "sr-capture"
-version = "0.1.0"
-dependencies = [
- "pipewire",
- "serde",
- "thiserror 2.0.27",
-]
-
-[[package]]
-name = "sr-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "ed25519-dalek",
- "hex",
- "rand 0.8.8",
- "serde",
- "serde_json",
- "sr-access",
- "sr-capture",
- "sr-media",
- "sr-relay",
- "sr-wayland",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "sr-gpui"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-channel",
- "ed25519-dalek",
- "gpui",
- "gpui_platform",
- "hex",
- "image",
- "liora-components",
- "liora-core",
- "liora-icons",
- "liora-icons-lucide",
- "liora-theme",
- "liora-tray",
- "rand 0.8.8",
- "serde",
- "serde_json",
- "sha2",
- "smallvec",
- "sr-access",
- "sr-capture",
- "sr-media",
- "sr-relay",
- "sr-wayland",
- "sr-wayland-grab",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "sr-media"
-version = "0.1.0"
-dependencies = [
- "jpeg-encoder",
- "openh264",
- "sha2",
- "thiserror 2.0.27",
- "zstd",
- "zune-jpeg 0.4.21",
-]
-
-[[package]]
-name = "sr-relay"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "ed25519-dalek",
- "hex",
- "rand 0.8.8",
- "ring",
- "sha2",
- "thiserror 2.0.27",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "sr-relay-server"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bytes",
- "clap",
- "ed25519-dalek",
- "rand 0.8.8",
- "serde",
- "serde_json",
- "sr-relay",
- "tokio",
-]
-
-[[package]]
-name = "sr-wayland"
-version = "0.1.0"
-dependencies = [
- "futures-lite",
- "rand 0.8.8",
- "serde",
- "serde_json",
- "sr-access",
- "thiserror 2.0.27",
- "tokio",
- "zbus 5.19.1",
-]
-
-[[package]]
-name = "sr-wayland-grab"
-version = "0.1.0"
-dependencies = [
- "raw-window-handle",
- "thiserror 2.0.27",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
-]
-
-[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8662,6 +8522,146 @@ checksum = "be8eafa6d56f6eb4297814ce6df32f8a08a4f48a045e6afcc64704ef7c5cb291"
 dependencies = [
  "libc",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "zr-access"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.27",
+]
+
+[[package]]
+name = "zr-capture"
+version = "0.1.0"
+dependencies = [
+ "pipewire",
+ "serde",
+ "thiserror 2.0.27",
+]
+
+[[package]]
+name = "zr-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "ed25519-dalek",
+ "hex",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+ "zr-access",
+ "zr-capture",
+ "zr-media",
+ "zr-relay",
+ "zr-wayland",
+]
+
+[[package]]
+name = "zr-gpui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "ed25519-dalek",
+ "gpui",
+ "gpui_platform",
+ "hex",
+ "image",
+ "liora-components",
+ "liora-core",
+ "liora-icons",
+ "liora-icons-lucide",
+ "liora-theme",
+ "liora-tray",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2",
+ "smallvec",
+ "tokio",
+ "uuid",
+ "zr-access",
+ "zr-capture",
+ "zr-media",
+ "zr-relay",
+ "zr-wayland",
+ "zr-wayland-grab",
+]
+
+[[package]]
+name = "zr-media"
+version = "0.1.0"
+dependencies = [
+ "jpeg-encoder",
+ "openh264",
+ "sha2",
+ "thiserror 2.0.27",
+ "zstd",
+ "zune-jpeg 0.4.21",
+]
+
+[[package]]
+name = "zr-relay"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "ed25519-dalek",
+ "hex",
+ "rand 0.8.8",
+ "ring",
+ "sha2",
+ "thiserror 2.0.27",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "zr-relay-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "clap",
+ "ed25519-dalek",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zr-relay",
+]
+
+[[package]]
+name = "zr-wayland"
+version = "0.1.0"
+dependencies = [
+ "futures-lite",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.27",
+ "tokio",
+ "zbus 5.19.1",
+ "zr-access",
+]
+
+[[package]]
+name = "zr-wayland-grab"
+version = "0.1.0"
+dependencies = [
+ "raw-window-handle",
+ "thiserror 2.0.27",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]

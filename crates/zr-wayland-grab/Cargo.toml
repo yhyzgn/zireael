@@ -1,0 +1,15 @@
+[package]
+name = "zr-wayland-grab"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+raw-window-handle = "0.6"
+thiserror.workspace = true
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+
+[lints.rust]
+warnings = "deny"

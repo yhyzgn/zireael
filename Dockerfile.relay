@@ -9,13 +9,13 @@ RUN if [ -n "${CARGO_MIRROR_INDEX}" ]; then \
       printf '[source.crates-io]\nreplace-with = "mirror"\n[source.mirror]\nregistry = "%s"\n' "${CARGO_MIRROR_INDEX}" > /usr/local/cargo/config.toml; \
     fi
 COPY . .
-RUN cargo build --release --locked -p sr-relay-server --bin starrift-relay
+RUN cargo build --release --locked -p zr-relay-server --bin zireael-relay
 
 FROM ${RUNTIME_IMAGE}
-RUN useradd --system --uid 10001 --no-create-home starrift
-COPY --from=builder /src/target/release/starrift-relay /usr/local/bin/starrift-relay
-USER starrift
+RUN useradd --system --uid 10001 --no-create-home zireael
+COPY --from=builder /src/target/release/zireael-relay /usr/local/bin/zireael-relay
+USER zireael
 EXPOSE 21115/tcp 21116/tcp 21116/udp 21117/tcp
 HEALTHCHECK --interval=15s --timeout=3s --start-period=3s --retries=3 \
-  CMD ["/usr/local/bin/starrift-relay", "--healthcheck"]
-ENTRYPOINT ["/usr/local/bin/starrift-relay"]
+  CMD ["/usr/local/bin/zireael-relay", "--healthcheck"]
+ENTRYPOINT ["/usr/local/bin/zireael-relay"]

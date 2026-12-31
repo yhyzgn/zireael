@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="title">
+  <title id="title">飞燕 · Zireael</title>
+  <defs>
+    <linearGradient id="bg" x1="10" y1="8" x2="118" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#07131A"/>
+      <stop offset="52%" stop-color="#0C2934"/>
+      <stop offset="100%" stop-color="#0F5257"/>
+    </linearGradient>
+    <radialGradient id="elder-glow" cx="54%" cy="48%" r="48%">
+      <stop offset="0%" stop-color="#34D399" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#06B6D4" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#07131A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rift-ring" x1="16" y1="98" x2="112" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2DD4BF"/>
+      <stop offset="50%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#A7F3D0"/>
+    </linearGradient>
+    <linearGradient id="swallow-wing" x1="26" y1="96" x2="104" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A7F3D0"/>
+      <stop offset="46%" stop-color="#ECFEFF"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+    <linearGradient id="swallow-shadow" x1="36" y1="94" x2="90" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#67E8F9"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Midnight teal squircle base -->
+  <rect width="128" height="128" rx="30" fill="url(#bg)"/>
+  <rect x="2" y="2" width="124" height="124" rx="28" fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1.5"/>
+  <circle cx="64" cy="64" r="54" fill="url(#elder-glow)"/>
+
+  <!-- Tilted Elder Blood spacetime portal ring -->
+  <g transform="rotate(-30 64 64)">
+    <ellipse cx="64" cy="64" rx="45" ry="19" fill="none" stroke="url(#rift-ring)" stroke-width="4.2" stroke-opacity="0.88" stroke-dasharray="168 38"/>
+    <ellipse cx="64" cy="64" rx="34" ry="13.5" fill="none" stroke="#67E8F9" stroke-opacity="0.32" stroke-width="1.8"/>
+  </g>
+
+  <!-- Subtle warp trail behind the swallow -->
+  <path d="M26 98 C44 82, 54 73, 66 63" fill="none" stroke="#34D399" stroke-width="2.6" stroke-linecap="round" stroke-opacity="0.55"/>
+
+  <!-- Geometric Zireael (Swallow) soaring northeast through the rift -->
+  <!-- Secondary lower wing depth -->
+  <path d="M59 61 L93 58 L71 71 Z" fill="url(#swallow-shadow)" opacity="0.92"/>
+  <!-- Main swallow silhouette with forked tail -->
+  <path d="M101 29
+           C88 33, 76 41, 66 50
+           L37 33
+           C43 46, 51 56, 58 62
+           L33 84
+           L52 72
+           L46 95
+           L66 72
+           C76 64, 86 52, 95 39
+           C98 35, 100 32, 101 29 Z"
+        fill="url(#swallow-wing)"/>
+
+  <!-- Crisp inner wing highlight -->
+  <path d="M98 31 C85 38, 74 48, 63 58 L46 43 C52 51, 58 57, 63 61 C75 52, 87 42, 98 31 Z"
+        fill="#FFFFFF" opacity="0.72"/>
+
+  <!-- Twin endpoint starlight sparks -->
+  <path d="M102 20 Q103.3 26.2 109.5 27.5 Q103.3 28.8 102 35 Q100.7 28.8 94.5 27.5 Q100.7 26.2 102 20 Z" fill="#FFFFFF"/>
+  <circle cx="28" cy="96" r="3.4" fill="#6EE7B7"/>
+  <circle cx="28" cy="96" r="7" fill="#34D399" fill-opacity="0.25"/>
+</svg>

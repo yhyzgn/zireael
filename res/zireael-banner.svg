@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340" role="img" aria-labelledby="banner-title">
+  <title id="banner-title">Zireael · 飞燕 — Pure-Rust GPU-Native Remote Desktop</title>
+  <defs>
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="1200" y2="340" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#040D12"/>
+      <stop offset="50%" stop-color="#081E27"/>
+      <stop offset="100%" stop-color="#040D12"/>
+    </linearGradient>
+    <radialGradient id="portal-aura" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#34D399" stop-opacity="0.34"/>
+      <stop offset="52%" stop-color="#06B6D4" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#040D12" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tunnel-line" x1="270" y1="170" x2="930" y2="170" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2DD4BF" stop-opacity="0.15"/>
+      <stop offset="25%" stop-color="#34D399" stop-opacity="0.88"/>
+      <stop offset="50%" stop-color="#ECFEFF" stop-opacity="1"/>
+      <stop offset="75%" stop-color="#34D399" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#2DD4BF" stop-opacity="0.15"/>
+    </linearGradient>
+    <linearGradient id="card-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0D2530" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#07161E" stop-opacity="0.96"/>
+    </linearGradient>
+    <linearGradient id="swallow-fill" x1="560" y1="205" x2="645" y2="132" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6EE7B7"/>
+      <stop offset="50%" stop-color="#ECFEFF"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="4" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Background canvas -->
+  <rect width="1200" height="340" rx="18" fill="url(#bg-grad)"/>
+  <rect x="1" y="1" width="1198" height="338" rx="17" fill="none" stroke="#34D399" stroke-opacity="0.22" stroke-width="1.5"/>
+
+  <!-- Subtle starfield -->
+  <g fill="#A7F3D0" opacity="0.45">
+    <circle cx="92" cy="48" r="1.3"/><circle cx="185" cy="288" r="1.1"/><circle cx="340" cy="64" r="1.4"/>
+    <circle cx="430" cy="295" r="1.2"/><circle cx="775" cy="54" r="1.3"/><circle cx="855" cy="292" r="1.1"/>
+    <circle cx="1040" cy="44" r="1.4"/><circle cx="1125" cy="282" r="1.2"/><circle cx="520" cy="42" r="1"/>
+    <circle cx="688" cy="304" r="1.2"/>
+  </g>
+
+  <!-- Top brand eyebrow -->
+  <text x="600" y="34" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="13" font-weight="600" letter-spacing="2.4" fill="#6EE7B7">
+    ZIREAEL · 飞燕   /zɪˈreɪ.ɛl/   ·   SWIFT AS A SWALLOW ACROSS SPACE
+  </text>
+
+  <!-- Central Elder Blood portal aura -->
+  <circle cx="600" cy="172" r="138" fill="url(#portal-aura)"/>
+
+  <!-- Animated encrypted tunnel arcs -->
+  <path id="video-path" d="M 910 156 C 780 124, 710 124, 600 172 C 490 220, 420 220, 290 156" fill="none" stroke="url(#tunnel-line)" stroke-width="2.4" stroke-dasharray="6 6" opacity="0.82"/>
+  <path id="input-path" d="M 290 188 C 420 222, 490 222, 600 172 C 710 122, 780 122, 910 188" fill="none" stroke="#2DD4BF" stroke-width="1.8" stroke-dasharray="4 7" opacity="0.6"/>
+
+  <!-- Animated packets: Host -> Controller (4K Video Stream) -->
+  <circle r="4.5" fill="#ECFEFF" filter="url(#glow)">
+    <animateMotion dur="2.2s" repeatCount="indefinite" path="M 910 156 C 780 124, 710 124, 600 172 C 490 220, 420 220, 290 156"/>
+  </circle>
+  <circle r="3.5" fill="#34D399" filter="url(#glow)">
+    <animateMotion dur="2.2s" begin="0.73s" repeatCount="indefinite" path="M 910 156 C 780 124, 710 124, 600 172 C 490 220, 420 220, 290 156"/>
+  </circle>
+  <circle r="3.5" fill="#67E8F9" filter="url(#glow)">
+    <animateMotion dur="2.2s" begin="1.46s" repeatCount="indefinite" path="M 910 156 C 780 124, 710 124, 600 172 C 490 220, 420 220, 290 156"/>
+  </circle>
+
+  <!-- Animated packets: Controller -> Host (Encrypted Input & FileOnly) -->
+  <circle r="3.8" fill="#6EE7B7" filter="url(#glow)">
+    <animateMotion dur="2.6s" repeatCount="indefinite" path="M 290 188 C 420 222, 490 222, 600 172 C 710 122, 780 122, 910 188"/>
+  </circle>
+  <circle r="3.2" fill="#A7F3D0" filter="url(#glow)">
+    <animateMotion dur="2.6s" begin="1.3s" repeatCount="indefinite" path="M 290 188 C 420 222, 490 222, 600 172 C 710 122, 780 122, 910 188"/>
+  </circle>
+
+  <!-- Rotating Elder Blood spacetime rings -->
+  <g transform="translate(600 172)">
+    <g>
+      <ellipse cx="0" cy="0" rx="74" ry="30" fill="none" stroke="#34D399" stroke-width="3.2" stroke-dasharray="180 42" opacity="0.92" transform="rotate(-26)"/>
+      <animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="22s" repeatCount="indefinite"/>
+    </g>
+    <g>
+      <ellipse cx="0" cy="0" rx="54" ry="21" fill="none" stroke="#67E8F9" stroke-width="2" stroke-dasharray="90 36" opacity="0.7" transform="rotate(24)"/>
+      <animateTransform attributeName="transform" type="rotate" from="360" to="0" dur="15s" repeatCount="indefinite"/>
+    </g>
+    <circle cx="0" cy="0" r="34" fill="#061921" stroke="#34D399" stroke-opacity="0.55" stroke-width="1.5">
+      <animate attributeName="r" values="32;36;32" dur="3.4s" repeatCount="indefinite"/>
+    </circle>
+  </g>
+
+  <!-- Central Zireael Swallow Emblem soaring through the rift -->
+  <g filter="url(#glow)">
+    <path d="M 594 171 L 626 168 L 605 180 Z" fill="#10B981" opacity="0.9"/>
+    <path d="M 636 141 C 623 145, 611 153, 601 162 L 573 146 C 579 158, 587 167, 594 173 L 571 193 L 589 182 L 583 203 L 602 182 C 612 174, 622 162, 630 150 C 633 146, 635 143, 636 141 Z" fill="url(#swallow-fill)"/>
+  </g>
+
+  <!-- Left Endpoint Card: Controller -->
+  <g transform="translate(56 88)">
+    <rect width="234" height="168" rx="14" fill="url(#card-bg)" stroke="#34D399" stroke-opacity="0.38" stroke-width="1.5"/>
+    <rect x="16" y="16" width="202" height="72" rx="8" fill="#051117" stroke="#2DD4BF" stroke-opacity="0.28"/>
+    <circle cx="30" cy="28" r="3" fill="#34D399"/><circle cx="40" cy="28" r="3" fill="#38BDF8"/><circle cx="50" cy="28" r="3" fill="#94A3B8"/>
+    <rect x="26" y="40" width="96" height="8" rx="4" fill="#10B981" opacity="0.55"/>
+    <rect x="26" y="54" width="150" height="6" rx="3" fill="#38BDF8" opacity="0.35"/>
+    <rect x="26" y="66" width="122" height="6" rx="3" fill="#94A3B8" opacity="0.28"/>
+    <text x="16" y="114" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="700" fill="#ECFDF5">Controller · 主控端</text>
+    <text x="16" y="135" font-family="ui-monospace, SFMono-Regular, monospace" font-size="11.5" fill="#6EE7B7">GPUI Vulkan / DirectX / Metal</text>
+    <text x="16" y="153" font-family="ui-monospace, SFMono-Regular, monospace" font-size="11" fill="#94A3B8">zireael · Right Ctrl Release</text>
+  </g>
+
+  <!-- Right Endpoint Card: Host -->
+  <g transform="translate(910 88)">
+    <rect width="234" height="168" rx="14" fill="url(#card-bg)" stroke="#34D399" stroke-opacity="0.38" stroke-width="1.5"/>
+    <rect x="16" y="16" width="202" height="72" rx="8" fill="#051117" stroke="#2DD4BF" stroke-opacity="0.28"/>
+    <rect x="26" y="28" width="84" height="48" rx="5" fill="#0D2B36" stroke="#34D399" stroke-opacity="0.55"/>
+    <rect x="120" y="28" width="88" height="48" rx="5" fill="#0D2B36" stroke="#67E8F9" stroke-opacity="0.45"/>
+    <text x="68" y="56" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#A7F3D0">4K DP-1</text>
+    <text x="164" y="56" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#BAE6FD">HDMI-A-1</text>
+    <text x="16" y="114" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="700" fill="#ECFDF5">Host · 被控端</text>
+    <text x="16" y="135" font-family="ui-monospace, SFMono-Regular, monospace" font-size="11.5" fill="#6EE7B7">Portal v2 + libpipewire-0.3</text>
+    <text x="16" y="153" font-family="ui-monospace, SFMono-Regular, monospace" font-size="11" fill="#94A3B8">Privacy Curtain · Live Revoke</text>
+  </g>
+
+  <!-- Bottom security badge strip -->
+  <g transform="translate(310 290)">
+    <rect width="580" height="32" rx="16" fill="#0A2029" stroke="#34D399" stroke-opacity="0.32"/>
+    <text x="290" y="20.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12" fill="#A7F3D0">
+      X25519 + HKDF-SHA256 + ChaCha20-Poly1305 + Ed25519 Pin · 2.2 MB Zero-Throttle Relay
+    </text>
+  </g>
+</svg>

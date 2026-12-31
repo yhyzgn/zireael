@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 260" width="1200" height="260" role="img" aria-labelledby="pipe-title">
+  <title id="pipe-title">Zireael Dual-Mode Media &amp; Zero-Trust Pipeline</title>
+  <defs>
+    <linearGradient id="p-bg" x1="0" y1="0" x2="1200" y2="260" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#051016"/>
+      <stop offset="50%" stop-color="#091E28"/>
+      <stop offset="100%" stop-color="#051016"/>
+    </linearGradient>
+    <linearGradient id="stage-fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0E2935"/>
+      <stop offset="100%" stop-color="#071820"/>
+    </linearGradient>
+    <filter id="p-glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="3" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <rect width="1200" height="260" rx="16" fill="url(#p-bg)"/>
+  <rect x="1" y="1" width="1198" height="258" rx="15" fill="none" stroke="#34D399" stroke-opacity="0.22" stroke-width="1.5"/>
+
+  <text x="600" y="34" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="700" letter-spacing="1.4" fill="#A7F3D0">
+    ZIREAEL · 飞燕 DUAL-MODE ADAPTIVE 4K MEDIA PIPELINE
+  </text>
+
+  <!-- Connector lines with animated pulse dots -->
+  <g stroke="#34D399" stroke-width="2" stroke-dasharray="5 5" opacity="0.75">
+    <line x1="266" y1="138" x2="334" y2="138"/>
+    <line x1="566" y1="138" x2="634" y2="138"/>
+    <line x1="866" y1="138" x2="934" y2="138"/>
+  </g>
+  <circle cy="138" r="4" fill="#ECFEFF" filter="url(#p-glow)">
+    <animate attributeName="cx" values="266;334" dur="1.1s" repeatCount="indefinite"/>
+  </circle>
+  <circle cy="138" r="4" fill="#34D399" filter="url(#p-glow)">
+    <animate attributeName="cx" values="566;634" dur="1.1s" begin="0.35s" repeatCount="indefinite"/>
+  </circle>
+  <circle cy="138" r="4" fill="#67E8F9" filter="url(#p-glow)">
+    <animate attributeName="cx" values="866;934" dur="1.1s" begin="0.7s" repeatCount="indefinite"/>
+  </circle>
+
+  <!-- Stage 1 -->
+  <g transform="translate(36 64)">
+    <rect width="230" height="148" rx="12" fill="url(#stage-fill)" stroke="#2DD4BF" stroke-opacity="0.45"/>
+    <text x="18" y="30" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#6EE7B7">01 · CAPTURE</text>
+    <text x="18" y="56" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="700" fill="#F0FDFA">libpipewire-0.3</text>
+    <text x="18" y="82" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#CBD5E1">Zero GStreamer Overhead</text>
+    <text x="18" y="102" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#CBD5E1">Drop-Stale Latest Frame</text>
+    <text x="18" y="124" font-family="ui-monospace, monospace" font-size="11" fill="#67E8F9">Parallel BGRx → RGB24</text>
+  </g>
+
+  <!-- Stage 2 -->
+  <g transform="translate(336 64)">
+    <rect width="230" height="148" rx="12" fill="url(#stage-fill)" stroke="#34D399" stroke-opacity="0.55"/>
+    <text x="18" y="30" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#6EE7B7">02 · DUAL CODEC</text>
+    <text x="18" y="56" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="700" fill="#F0FDFA">Motion + 4K Exact</text>
+    <rect x="18" y="70" width="194" height="24" rx="6" fill="#062825" stroke="#34D399" stroke-opacity="0.5"/>
+    <text x="28" y="86" font-family="ui-monospace, monospace" font-size="11" fill="#A7F3D0">Motion: OpenH264 P-Frame</text>
+    <rect x="18" y="102" width="194" height="24" rx="6" fill="#082436" stroke="#38BDF8" stroke-opacity="0.5"/>
+    <text x="28" y="118" font-family="ui-monospace, monospace" font-size="11" fill="#BAE6FD">Still: exact_tiles_v1 (0 diff)</text>
+  </g>
+
+  <!-- Stage 3 -->
+  <g transform="translate(636 64)">
+    <rect width="230" height="148" rx="12" fill="url(#stage-fill)" stroke="#2DD4BF" stroke-opacity="0.45"/>
+    <text x="18" y="30" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#6EE7B7">03 · E2E TUNNEL</text>
+    <text x="18" y="56" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="700" fill="#F0FDFA">Zero-Trust Wire</text>
+    <text x="18" y="82" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#CBD5E1">X25519 + ChaCha20-Poly1305</text>
+    <text x="18" y="102" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#CBD5E1">Ed25519 Mutual Pinning</text>
+    <text x="18" y="124" font-family="ui-monospace, monospace" font-size="11" fill="#67E8F9">LAN :21199 / zireael-relay</text>
+  </g>
+
+  <!-- Stage 4 -->
+  <g transform="translate(936 64)">
+    <rect width="230" height="148" rx="12" fill="url(#stage-fill)" stroke="#34D399" stroke-opacity="0.55"/>
+    <text x="18" y="30" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#6EE7B7">04 · GPU STAGE</text>
+    <text x="18" y="56" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="700" fill="#F0FDFA">GPUI Native UI</text>
+    <text x="18" y="82" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#CBD5E1">Vulkan / DirectX / Metal</text>
+    <text x="18" y="102" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#CBD5E1">1:1 HiDPI &amp; Auto-Pan</text>
+    <text x="18" y="124" font-family="ui-monospace, monospace" font-size="11" fill="#67E8F9">Zero WebView / Electron</text>
+  </g>
+
+  <text x="600" y="240" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11.5" fill="#94A3B8">
+    Measured 4K DP-1 Sparse Delta Latency: p50 = 22 ms · Exact Pixel Diff = 0 · Single-Binary Relay = 2.2 MB
+  </text>
+</svg>

@@ -2,17 +2,17 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="$ROOT/target/release/starrift-cli"
+BIN="$ROOT/target/release/zireael-cli"
 if [ ! -x "$BIN" ]; then
-  echo "Building starrift-cli release binary..."
-  cargo build --manifest-path "$ROOT/Cargo.toml" --release -p sr-cli
+  echo "Building zireael-cli release binary..."
+  cargo build --manifest-path "$ROOT/Cargo.toml" --release -p zr-cli
 fi
 
 HOST_IP="${HOST_IP:-172.16.103.126}"
-HOST_ID="${HOST_ID:-sr-fedora-host}"
+HOST_ID="${HOST_ID:-zr-fedora-host}"
 RELAY_KEY="${RELAY_KEY:-RCAk3+nz556ZC+k8rnX1wopRsCnthla7uoThkoWbHzY=}"
 
-echo "Starting StarRift LAN Host:"
+echo "Starting Zireael LAN Host:"
 echo "  hbbs : ${HOST_IP}:21116"
 echo "  relay: ${HOST_IP}:21117"
 echo "  id   : ${HOST_ID}"
