@@ -13,7 +13,7 @@ use ciri_transport::SecureChannel;
 use gpui::RenderImage;
 use tokio::net::TcpStream;
 use tokio::runtime::Handle as TokioHandle;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 
 use crate::storage::{AppSettings, ConnectionProfile};
 use crate::transfer::HostPolicyToggles;
@@ -163,8 +163,45 @@ pub enum EngineCommand {
     Stop,
 }
 
+#[derive(Default)]
+pub(super) struct PointerMailbox {
+    latest: Mutex<Option<PointerUpdate>>,
+    notify: Notify,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PointerUpdate {
+    pub node_id: u32,
+    pub x: f64,
+    pub y: f64,
+}
+
+impl PointerMailbox {
+    pub(super) fn replace(&self, update: PointerUpdate) {
+        if let Ok(mut latest) = self.latest.lock() {
+            *latest = Some(update);
+        }
+        self.notify.notify_one();
+    }
+
+    pub(super) fn take(&self) -> Option<PointerUpdate> {
+        self.latest.lock().ok().and_then(|mut latest| latest.take())
+    }
+
+    pub(super) fn clear(&self) {
+        if let Ok(mut latest) = self.latest.lock() {
+            *latest = None;
+        }
+    }
+
+    pub(super) async fn notified(&self) {
+        self.notify.notified().await;
+    }
+}
+
 pub struct ActiveSessionHandle {
     pub cmd_tx: mpsc::UnboundedSender<EngineCommand>,
+    pointer_mailbox: Arc<PointerMailbox>,
     file_cancel: Arc<AtomicBool>,
     tokio: TokioHandle,
     controller_task: tokio::task::JoinHandle<()>,
@@ -173,6 +210,10 @@ pub struct ActiveSessionHandle {
 
 impl ActiveSessionHandle {
     pub fn send(&self, cmd: EngineCommand) {
+        if let EngineCommand::PointerAbs { node_id, x, y } = cmd {
+            self.pointer_mailbox.replace(PointerUpdate { node_id, x, y });
+            return;
+        }
         let _ = self.cmd_tx.send(cmd);
     }
 
@@ -180,6 +221,10 @@ impl ActiveSessionHandle {
         self.file_cancel
             .store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = self.cmd_tx.send(EngineCommand::CancelFileTransfer);
+    }
+
+    pub fn clear_pointer(&self) {
+        self.pointer_mailbox.clear();
     }
 
     pub fn stop(self) {
@@ -324,6 +369,7 @@ pub fn start_session(
     wake_tx: async_channel::Sender<()>,
 ) -> ActiveSessionHandle {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let pointer_mailbox = Arc::new(PointerMailbox::default());
     let file_cancel = Arc::new(AtomicBool::new(false));
     let cancel_ctrl = file_cancel.clone();
 
@@ -344,6 +390,7 @@ pub fn start_session(
 
             let ctrl_mailbox = mailbox.clone();
             let ctrl_wake = wake_tx.clone();
+            let controller_pointer_mailbox = pointer_mailbox.clone();
             let controller_task = tokio.spawn(async move {
                 push_notice(
                     &ctrl_mailbox,
@@ -376,6 +423,7 @@ pub fn start_session(
                     false,
                     cmd_rx,
                     cancel_ctrl,
+                    controller_pointer_mailbox,
                     ctrl_mailbox.clone(),
                     ctrl_wake.clone(),
                 )
@@ -391,6 +439,7 @@ pub fn start_session(
 
             ActiveSessionHandle {
                 cmd_tx,
+                pointer_mailbox,
                 file_cancel,
                 tokio: tokio.clone(),
                 controller_task,
@@ -400,6 +449,7 @@ pub fn start_session(
         ConnectTarget::Profile(profile) => {
             let ctrl_mailbox = mailbox.clone();
             let ctrl_wake = wake_tx.clone();
+            let controller_pointer_mailbox = pointer_mailbox.clone();
             let controller_task = tokio.spawn(async move {
                 push_notice(
                     &ctrl_mailbox,
@@ -421,6 +471,7 @@ pub fn start_session(
                     false,
                     cmd_rx,
                     cancel_ctrl,
+                    controller_pointer_mailbox,
                     ctrl_mailbox.clone(),
                     ctrl_wake.clone(),
                 )
@@ -435,6 +486,7 @@ pub fn start_session(
             });
             ActiveSessionHandle {
                 cmd_tx,
+                pointer_mailbox,
                 file_cancel,
                 tokio: tokio.clone(),
                 controller_task,
@@ -455,6 +507,7 @@ pub fn start_file_only_session(
     wake_tx: async_channel::Sender<()>,
 ) -> ActiveSessionHandle {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let pointer_mailbox = Arc::new(PointerMailbox::default());
     let file_cancel = Arc::new(AtomicBool::new(false));
     let cancel_ctrl = file_cancel.clone();
     match target {
@@ -473,6 +526,7 @@ pub fn start_file_only_session(
             });
             let ctrl_mailbox = mailbox.clone();
             let ctrl_wake = wake_tx.clone();
+            let controller_pointer_mailbox = pointer_mailbox.clone();
             let controller_task = tokio.spawn(async move {
                 let Ok(Ok((addr, host_fp))) = ready_rx.await else {
                     push_notice(
@@ -489,6 +543,7 @@ pub fn start_file_only_session(
                     true,
                     cmd_rx,
                     cancel_ctrl,
+                    controller_pointer_mailbox,
                     ctrl_mailbox.clone(),
                     ctrl_wake.clone(),
                 )
@@ -503,6 +558,7 @@ pub fn start_file_only_session(
             });
             ActiveSessionHandle {
                 cmd_tx,
+                pointer_mailbox,
                 file_cancel,
                 tokio: tokio.clone(),
                 controller_task,
@@ -512,6 +568,7 @@ pub fn start_file_only_session(
         ConnectTarget::Profile(profile) => {
             let ctrl_mailbox = mailbox.clone();
             let ctrl_wake = wake_tx.clone();
+            let controller_pointer_mailbox = pointer_mailbox.clone();
             let controller_task = tokio.spawn(async move {
                 let endpoint = ControllerEndpoint::Hbbs {
                     hbbs: profile.hbbs.clone(),
@@ -528,6 +585,7 @@ pub fn start_file_only_session(
                     true,
                     cmd_rx,
                     cancel_ctrl,
+                    controller_pointer_mailbox,
                     ctrl_mailbox.clone(),
                     ctrl_wake.clone(),
                 )
@@ -542,6 +600,7 @@ pub fn start_file_only_session(
             });
             ActiveSessionHandle {
                 cmd_tx,
+                pointer_mailbox,
                 file_cancel,
                 tokio: tokio.clone(),
                 controller_task,

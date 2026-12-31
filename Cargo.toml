@@ -15,7 +15,6 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
-rust-version = "1.80"
 
 [workspace.dependencies]
 anyhow = "1.0"

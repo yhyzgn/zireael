@@ -195,7 +195,6 @@ impl Drop for HostTerminalManager {
 fn build_shell_command() -> Command {
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let mut cmd = Command::new("powershell.exe");
         cmd.args(["-NoLogo", "-NoProfile", "-Command", "-"]);

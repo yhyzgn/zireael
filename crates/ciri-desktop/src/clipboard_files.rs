@@ -59,6 +59,7 @@ pub fn cleanup_stale_staging_dirs(staging_parent: &Path, max_age: Duration) {
 }
 
 /// Percent-decodes a `file://` URI path into a UTF-8 `PathBuf`.
+#[cfg(target_os = "linux")]
 fn percent_decode_path(encoded: &str) -> Option<PathBuf> {
     let bytes = encoded.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -78,6 +79,7 @@ fn percent_decode_path(encoded: &str) -> Option<PathBuf> {
 }
 
 /// Percent-encodes a local filesystem path into a `file://` URI.
+#[cfg(target_os = "linux")]
 fn percent_encode_file_uri(path: &Path) -> String {
     let raw = path.to_string_lossy();
     let mut out = String::with_capacity(raw.len() + 16);
@@ -94,6 +96,7 @@ fn percent_encode_file_uri(path: &Path) -> String {
 }
 
 /// Parses an RFC 2483 `text/uri-list` payload into local filesystem paths.
+#[cfg(target_os = "linux")]
 pub fn parse_uri_list(raw: &str) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for line in raw.lines() {
@@ -116,6 +119,7 @@ pub fn parse_uri_list(raw: &str) -> Vec<PathBuf> {
 }
 
 /// Formats local filesystem paths into an RFC 2483 `text/uri-list` payload.
+#[cfg(target_os = "linux")]
 pub fn format_uri_list(paths: &[PathBuf]) -> String {
     let mut out = String::new();
     for p in paths {

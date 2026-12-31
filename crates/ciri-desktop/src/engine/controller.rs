@@ -31,7 +31,7 @@ use crate::transfer::{
 
 use super::{
     push_frame, push_notice, recv_msg, send_msg, EngineCommand, FrameCodec, PresentedFrame,
-    SessionMailbox, SessionNotice,
+    PointerMailbox, SessionMailbox, SessionNotice,
 };
 
 fn bgra_to_render_image(width: u32, height: u32, bgra: Vec<u8>) -> Result<Arc<RenderImage>> {
@@ -179,6 +179,7 @@ pub(super) async fn run_controller(
     file_only: bool,
     mut cmd_rx: mpsc::UnboundedReceiver<EngineCommand>,
     file_cancel: Arc<AtomicBool>,
+    pointer_mailbox: Arc<PointerMailbox>,
     mailbox: Arc<Mutex<SessionMailbox>>,
     wake_tx: async_channel::Sender<()>,
 ) -> Result<()> {
@@ -336,11 +337,26 @@ pub(super) async fn run_controller(
     let mut ctrl_tunnels = crate::port_forward::ControllerTunnelManager::new(tunnel_out_tx);
 
     loop {
+        if can_input {
+            if let Some(pointer) = pointer_mailbox.take() {
+                let _ = send_msg(
+                    &mut ch,
+                    &SessionMessage::PointerAbs {
+                        stream_node_id: pointer.node_id,
+                        x: pointer.x,
+                        y: pointer.y,
+                    },
+                )
+                .await;
+                continue;
+            }
+        }
         tokio::select! {
             biased;
             Some(tmsg) = tunnel_out_rx.recv() => {
                 let _ = send_msg(&mut ch, &tmsg).await;
             }
+            _ = pointer_mailbox.notified(), if can_input => {}
             maybe_cmd = cmd_rx.recv() => {
                 let Some(cmd) = maybe_cmd else {
                     break;
@@ -360,17 +376,6 @@ pub(super) async fn run_controller(
                     }
                     EngineCommand::RequestRefresh => {
                         send_msg(&mut ch, &SessionMessage::NeedFull).await?;
-                    }
-                    EngineCommand::PointerAbs { node_id, x, y } if can_input => {
-                        let _ = send_msg(
-                            &mut ch,
-                            &SessionMessage::PointerAbs {
-                                stream_node_id: node_id,
-                                x,
-                                y,
-                            },
-                        )
-                        .await;
                     }
                     EngineCommand::PointerButton { button, down } if can_input => {
                         let _ = send_msg(&mut ch, &SessionMessage::PointerButton { button, down }).await;
