@@ -69,6 +69,10 @@ pub enum SessionNotice {
         can_input: bool,
     },
     RemoteClipboard(String),
+    RemoteClipboardFileOffer {
+        offer_id: u64,
+        summary: String,
+    },
     RemoteFileList {
         rel_path: String,
         entries: Vec<FileEntryMeta>,
@@ -111,6 +115,9 @@ pub enum EngineCommand {
     ReleaseAllInput,
     PushClipboard(String),
     PullClipboard,
+    SyncClipboardNow,
+    FlushPendingClipboardOffer,
+    PullRemoteClipboardOffer(u64),
     ListRemoteFiles(String),
     UploadFile {
         local_path: PathBuf,

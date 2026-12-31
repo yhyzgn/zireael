@@ -14,8 +14,19 @@ use anyhow::Context;
 use sha2::{Digest, Sha256};
 
 pub const CLIPBOARD_STAGING_SUBDIR: &str = ".zr-clip";
-pub const MAX_CLIPBOARD_AUTO_FILES: usize = 32;
-pub const MAX_CLIPBOARD_AUTO_TOTAL_BYTES: u64 = 100 * 1024 * 1024;
+pub const MAX_CLIPBOARD_AUTO_FILES: usize = 64;
+/// Files/folders <= 8 MiB are speculatively pre-staged on Ctrl+C for 0ms paste latency.
+pub const SPECULATIVE_AUTO_SYNC_BYTES: u64 = 8 * 1024 * 1024;
+/// Larger files/folders up to 16 GiB send a 200-byte lazy offer and stream ONLY on Ctrl+V.
+pub const MAX_CLIPBOARD_OFFER_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+
+#[derive(Clone, Debug)]
+pub struct ClipboardBatchPlan {
+    pub items: Vec<(PathBuf, String)>,
+    pub total_bytes: u64,
+    pub summary: String,
+    pub is_speculative: bool,
+}
 
 pub fn local_clipboard_staging_root() -> PathBuf {
     crate::storage::state_dir().join("clipboard-staging")
@@ -282,14 +293,12 @@ pub fn write_system_clipboard_files_blocking(paths: &[PathBuf]) -> Result<()> {
     }
 }
 
-/// Expands copied file/folder paths into `(local_file_path, staged_rel_path)` pairs capped by
-/// `MAX_CLIPBOARD_AUTO_FILES` and `MAX_CLIPBOARD_AUTO_TOTAL_BYTES`. Skips symlinks for safety.
-pub fn collect_clipboard_batch_files(
-    sources: &[PathBuf],
-    batch_id: u64,
-) -> Result<Vec<(PathBuf, String)>> {
+/// Expands copied file/folder paths into a `ClipboardBatchPlan` (supporting multi-GB lazy offers
+/// and <= 8 MiB speculative zero-latency pre-staging). Skips symlinks for safety.
+pub fn plan_clipboard_batch(sources: &[PathBuf], batch_id: u64) -> Result<ClipboardBatchPlan> {
     let mut out = Vec::new();
     let mut total_bytes: u64 = 0;
+    let mut first_label = String::new();
 
     for src in sources {
         let Ok(meta) = fs::symlink_metadata(src) else {
@@ -304,10 +313,13 @@ pub fn collect_clipboard_batch_files(
         if base_name.is_empty() || base_name.contains('/') || base_name.contains('\\') {
             continue;
         }
+        if first_label.is_empty() {
+            first_label = base_name.to_owned();
+        }
         if meta.is_file() {
             total_bytes = total_bytes.saturating_add(meta.len());
-            if total_bytes > MAX_CLIPBOARD_AUTO_TOTAL_BYTES {
-                bail!("剪贴板文件总大小超过自动同步上限 (100 MB)");
+            if total_bytes > MAX_CLIPBOARD_OFFER_TOTAL_BYTES {
+                bail!("剪贴板文件总大小超过上限 (16 GB)");
             }
             if out.len() >= MAX_CLIPBOARD_AUTO_FILES {
                 bail!("剪贴板文件数量超过单批上限 ({MAX_CLIPBOARD_AUTO_FILES})");
@@ -323,7 +335,27 @@ pub fn collect_clipboard_batch_files(
             )?;
         }
     }
-    Ok(out)
+
+    let size_mb = total_bytes as f64 / (1024.0 * 1024.0);
+    let summary = if out.len() <= 1 {
+        format!("{first_label} ({size_mb:.1} MB)")
+    } else {
+        format!("{first_label} 等 {} 个文件 ({size_mb:.1} MB)", out.len())
+    };
+    Ok(ClipboardBatchPlan {
+        is_speculative: total_bytes <= SPECULATIVE_AUTO_SYNC_BYTES,
+        items: out,
+        total_bytes,
+        summary,
+    })
+}
+
+#[cfg(test)]
+pub fn collect_clipboard_batch_files(
+    sources: &[PathBuf],
+    batch_id: u64,
+) -> Result<Vec<(PathBuf, String)>> {
+    Ok(plan_clipboard_batch(sources, batch_id)?.items)
 }
 
 fn collect_dir_recursive(
@@ -352,8 +384,8 @@ fn collect_dir_recursive(
         let rel = format!("{rel_prefix}/{name}");
         if meta.is_file() {
             *total_bytes = total_bytes.saturating_add(meta.len());
-            if *total_bytes > MAX_CLIPBOARD_AUTO_TOTAL_BYTES {
-                bail!("剪贴板文件夹总大小超过自动同步上限 (100 MB)");
+            if *total_bytes > MAX_CLIPBOARD_OFFER_TOTAL_BYTES {
+                bail!("剪贴板文件夹总大小超过上限 (16 GB)");
             }
             if out.len() >= MAX_CLIPBOARD_AUTO_FILES {
                 bail!("剪贴板文件数量超过单批上限 ({MAX_CLIPBOARD_AUTO_FILES})");

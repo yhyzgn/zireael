@@ -15,17 +15,18 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
 use crate::clipboard_files::{
-    cleanup_stale_staging_dirs, collect_clipboard_batch_files, local_clipboard_staging_root,
+    cleanup_stale_staging_dirs, local_clipboard_staging_root, plan_clipboard_batch,
     read_system_clipboard_files_blocking, resolve_batch_clipboard_targets,
-    write_system_clipboard_files_blocking, ClipboardFileSyncTracker, CLIPBOARD_STAGING_SUBDIR,
+    write_system_clipboard_files_blocking, ClipboardBatchPlan, ClipboardFileSyncTracker,
+    CLIPBOARD_STAGING_SUBDIR,
 };
 use crate::diagnostics::{log_error, log_info, log_trace, log_warn};
 use crate::storage::{
     default_identity_path, load_or_create_identity, now_epoch_ms, parse_fingerprint_hex,
 };
 use crate::transfer::{
-    read_system_clipboard_blocking, send_file_stream_with_progress, ClipboardSyncTracker,
-    IncomingFileTransfer,
+    decompress_zstd_chunk, read_system_clipboard_blocking, record_in_cas,
+    send_file_stream_with_progress, ClipboardSyncTracker, IncomingFileTransfer,
 };
 
 use super::{
@@ -215,6 +216,7 @@ pub(super) async fn run_controller(
     let mut ctrl_clip_tracker = ClipboardSyncTracker::default();
     let mut ctrl_file_tracker = ClipboardFileSyncTracker::default();
     let mut next_clip_batch_id = 1u64;
+    let mut pending_local_offer: Option<(u64, ClipboardBatchPlan)> = None;
     if !file_only {
         let staging_root = local_clipboard_staging_root();
         let _ = std::fs::create_dir_all(&staging_root);
@@ -286,6 +288,84 @@ pub(super) async fn run_controller(
                     }
                     EngineCommand::PullClipboard => {
                         let _ = send_msg(&mut ch, &SessionMessage::ClipboardPullReq).await;
+                    }
+                    EngineCommand::SyncClipboardNow if !file_only => {
+                        if let Ok(Ok(files)) =
+                            tokio::task::spawn_blocking(read_system_clipboard_files_blocking).await
+                        {
+                            if !files.is_empty() && ctrl_file_tracker.observe_local(&files) {
+                                let batch_id = next_clip_batch_id;
+                                next_clip_batch_id = next_clip_batch_id.saturating_add(1);
+                                match plan_clipboard_batch(&files, batch_id) {
+                                    Ok(plan) if !plan.items.is_empty() => {
+                                        if plan.is_speculative {
+                                            pending_local_offer = None;
+                                            let _ = stream_clipboard_batch_to_peer(
+                                                &mut ch,
+                                                batch_id,
+                                                plan.items,
+                                                &mut next_transfer_id,
+                                                &file_cancel,
+                                                &mailbox,
+                                                &wake_tx,
+                                            )
+                                            .await;
+                                        } else {
+                                            let summary = plan.summary.clone();
+                                            pending_local_offer = Some((batch_id, plan));
+                                            push_notice(
+                                                &mailbox,
+                                                &wake_tx,
+                                                SessionNotice::FileTransferStatus {
+                                                    ok: true,
+                                                    message: format!(
+                                                        "已就绪大文件剪贴板: {summary}（在远端按 Ctrl+V 时按需高速传输）"
+                                                    ),
+                                                },
+                                            );
+                                        }
+                                    }
+                                    Ok(_) => {}
+                                    Err(err) => push_notice(
+                                        &mailbox,
+                                        &wake_tx,
+                                        SessionNotice::FileTransferStatus {
+                                            ok: false,
+                                            message: err.to_string(),
+                                        },
+                                    ),
+                                }
+                            }
+                        }
+                    }
+                    EngineCommand::FlushPendingClipboardOffer if !file_only => {
+                        if let Some((batch_id, plan)) = pending_local_offer.take() {
+                            push_notice(
+                                &mailbox,
+                                &wake_tx,
+                                SessionNotice::FileTransferStatus {
+                                    ok: true,
+                                    message: format!("正在按需传输 {} ...", plan.summary),
+                                },
+                            );
+                            let _ = stream_clipboard_batch_to_peer(
+                                &mut ch,
+                                batch_id,
+                                plan.items,
+                                &mut next_transfer_id,
+                                &file_cancel,
+                                &mailbox,
+                                &wake_tx,
+                            )
+                            .await;
+                        }
+                    }
+                    EngineCommand::PullRemoteClipboardOffer(offer_id) => {
+                        let _ = send_msg(
+                            &mut ch,
+                            &SessionMessage::ClipboardFilePull { offer_id },
+                        )
+                        .await;
                     }
                     EngineCommand::HostAction(action) => {
                         let _ = send_msg(&mut ch, &SessionMessage::HostAction { action }).await;
@@ -616,75 +696,61 @@ pub(super) async fn run_controller(
                         offset,
                         data,
                     } => {
-                        if let Some(mut inc) = active_download.take() {
-                            if inc.transfer_id != transfer_id {
+                        handle_controller_incoming_chunk(
+                            transfer_id,
+                            offset,
+                            &data,
+                            &file_cancel,
+                            &mut active_download,
+                            &mut download_started,
+                            &mut download_last_report,
+                            &mailbox,
+                            &wake_tx,
+                        );
+                    }
+                    SessionMessage::FileChunkZstd {
+                        transfer_id,
+                        offset,
+                        raw_len,
+                        zstd_data,
+                    } => match decompress_zstd_chunk(&zstd_data, raw_len) {
+                        Ok(raw) => handle_controller_incoming_chunk(
+                            transfer_id,
+                            offset,
+                            &raw,
+                            &file_cancel,
+                            &mut active_download,
+                            &mut download_started,
+                            &mut download_last_report,
+                            &mailbox,
+                            &wake_tx,
+                        ),
+                        Err(err) => {
+                            if let Some(inc) = active_download.take() {
                                 inc.cleanup();
-                                continue;
                             }
-                            if file_cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                                inc.cleanup();
-                                download_started = None;
-                                download_last_report = None;
-                                continue;
-                            }
-                            match inc.push_chunk(offset, &data) {
-                                Ok(true) => {
-                                    download_started = None;
-                                    download_last_report = None;
-                                    push_notice(
-                                        &mailbox,
-                                        &wake_tx,
-                                        SessionNotice::FileTransferStatus {
-                                            ok: true,
-                                            message: format!(
-                                                "下载完成: {} ({} B · SHA-256 校验通过)",
-                                                inc.target_path.display(),
-                                                inc.total_bytes
-                                            ),
-                                        },
-                                    );
-                                }
-                                Ok(false) => {
-                                    let should_report = download_last_report
-                                        .is_none_or(|t| t.elapsed() >= Duration::from_millis(120));
-                                    if should_report {
-                                        let elapsed = download_started
-                                            .map_or(0.001, |s| s.elapsed().as_secs_f64().max(0.001));
-                                        let bps = (inc.received_bytes as f64 / elapsed) as u64;
-                                        let fname = inc
-                                            .target_path
-                                            .file_name()
-                                            .map_or_else(|| "download".into(), |n| n.to_string_lossy().into_owned());
-                                        push_notice(
-                                            &mailbox,
-                                            &wake_tx,
-                                            SessionNotice::FileTransferProgress {
-                                                file_name: fname,
-                                                is_upload: false,
-                                                transferred_bytes: inc.received_bytes,
-                                                total_bytes: inc.total_bytes,
-                                                bytes_per_sec: bps,
-                                            },
-                                        );
-                                        download_last_report = Some(Instant::now());
-                                    }
-                                    active_download = Some(inc);
-                                }
-                                Err(err) => {
-                                    inc.cleanup();
-                                    download_started = None;
-                                    download_last_report = None;
-                                    push_notice(
-                                        &mailbox,
-                                        &wake_tx,
-                                        SessionNotice::FileTransferStatus {
-                                            ok: false,
-                                            message: format!("下载失败: {err}"),
-                                        },
-                                    );
-                                }
-                            }
+                            download_started = None;
+                            download_last_report = None;
+                            push_notice(
+                                &mailbox,
+                                &wake_tx,
+                                SessionNotice::FileTransferStatus {
+                                    ok: false,
+                                    message: format!("下载解压失败: {err}"),
+                                },
+                            );
                         }
+                    },
+                    SessionMessage::ClipboardFileOffer {
+                        offer_id,
+                        summary,
+                        ..
+                    } => {
+                        push_notice(
+                            &mailbox,
+                            &wake_tx,
+                            SessionNotice::RemoteClipboardFileOffer { offer_id, summary },
+                        );
                     }
                     SessionMessage::FileTransferAck { ok, detail, .. } => {
                         push_notice(
@@ -764,64 +830,33 @@ pub(super) async fn run_controller(
                         if ctrl_file_tracker.observe_local(&files) {
                             let batch_id = next_clip_batch_id;
                             next_clip_batch_id = next_clip_batch_id.saturating_add(1);
-                            match collect_clipboard_batch_files(&files, batch_id) {
-                                Ok(items) if !items.is_empty() => {
-                                    file_cancel.store(false, std::sync::atomic::Ordering::SeqCst);
-                                    let mut rel_paths = Vec::with_capacity(items.len());
-                                    let mut all_ok = true;
-                                    for (local_path, rel_path) in items {
-                                        let tid = next_transfer_id;
-                                        next_transfer_id = next_transfer_id.saturating_add(1);
-                                        let fname = local_path.file_name().map_or_else(
-                                            || rel_path.clone(),
-                                            |n| n.to_string_lossy().into_owned(),
-                                        );
-                                        let prog_mb = mailbox.clone();
-                                        let prog_wk = wake_tx.clone();
-                                        if let Err(err) = send_file_stream_with_progress(
+                            match plan_clipboard_batch(&files, batch_id) {
+                                Ok(plan) if !plan.items.is_empty() => {
+                                    if plan.is_speculative {
+                                        pending_local_offer = None;
+                                        let _ = stream_clipboard_batch_to_peer(
                                             &mut ch,
-                                            tid,
-                                            &local_path,
-                                            rel_path.clone(),
+                                            batch_id,
+                                            plan.items,
+                                            &mut next_transfer_id,
                                             &file_cancel,
-                                            |sent, total, bps| {
-                                                push_notice(
-                                                    &prog_mb,
-                                                    &prog_wk,
-                                                    SessionNotice::FileTransferProgress {
-                                                        file_name: fname.clone(),
-                                                        is_upload: true,
-                                                        transferred_bytes: sent,
-                                                        total_bytes: total,
-                                                        bytes_per_sec: bps,
-                                                    },
-                                                );
-                                            },
-                                        )
-                                        .await
-                                        {
-                                            push_notice(
-                                                &mailbox,
-                                                &wake_tx,
-                                                SessionNotice::FileTransferStatus {
-                                                    ok: false,
-                                                    message: format!("剪贴板文件同步中断: {err}"),
-                                                },
-                                            );
-                                            all_ok = false;
-                                            break;
-                                        }
-                                        rel_paths.push(rel_path);
-                                    }
-                                    if all_ok && !rel_paths.is_empty() {
-                                        let _ = send_msg(
-                                            &mut ch,
-                                            &SessionMessage::ClipboardFileBatchCommit {
-                                                batch_id,
-                                                rel_paths,
-                                            },
+                                            &mailbox,
+                                            &wake_tx,
                                         )
                                         .await;
+                                    } else {
+                                        let summary = plan.summary.clone();
+                                        pending_local_offer = Some((batch_id, plan));
+                                        push_notice(
+                                            &mailbox,
+                                            &wake_tx,
+                                            SessionNotice::FileTransferStatus {
+                                                ok: true,
+                                                message: format!(
+                                                    "已就绪大文件剪贴板: {summary}（在远端按 Ctrl+V 时按需高速传输）"
+                                                ),
+                                            },
+                                        );
                                     }
                                 }
                                 Ok(_) => {}
@@ -851,6 +886,159 @@ pub(super) async fn run_controller(
 
     if let Some(inc) = active_download {
         inc.cleanup();
+    }
+    Ok(())
+}
+
+fn handle_controller_incoming_chunk(
+    transfer_id: u64,
+    offset: u64,
+    data: &[u8],
+    file_cancel: &Arc<AtomicBool>,
+    active_download: &mut Option<IncomingFileTransfer>,
+    download_started: &mut Option<Instant>,
+    download_last_report: &mut Option<Instant>,
+    mailbox: &Arc<Mutex<SessionMailbox>>,
+    wake_tx: &async_channel::Sender<()>,
+) {
+    if let Some(mut inc) = active_download.take() {
+        if inc.transfer_id != transfer_id {
+            inc.cleanup();
+            return;
+        }
+        if file_cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            inc.cleanup();
+            *download_started = None;
+            *download_last_report = None;
+            return;
+        }
+        match inc.push_chunk(offset, data) {
+            Ok(true) => {
+                *download_started = None;
+                *download_last_report = None;
+                record_in_cas(
+                    &local_clipboard_staging_root(),
+                    &inc.target_path,
+                    &inc.expected_sha256,
+                );
+                push_notice(
+                    mailbox,
+                    wake_tx,
+                    SessionNotice::FileTransferStatus {
+                        ok: true,
+                        message: format!(
+                            "下载完成: {} ({} B · SHA-256 校验通过)",
+                            inc.target_path.display(),
+                            inc.total_bytes
+                        ),
+                    },
+                );
+            }
+            Ok(false) => {
+                let should_report = download_last_report
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(120));
+                if should_report {
+                    let elapsed = download_started
+                        .map_or(0.001, |s| s.elapsed().as_secs_f64().max(0.001));
+                    let bps = (inc.received_bytes as f64 / elapsed) as u64;
+                    let fname = inc
+                        .target_path
+                        .file_name()
+                        .map_or_else(|| "download".into(), |n| n.to_string_lossy().into_owned());
+                    push_notice(
+                        mailbox,
+                        wake_tx,
+                        SessionNotice::FileTransferProgress {
+                            file_name: fname,
+                            is_upload: false,
+                            transferred_bytes: inc.received_bytes,
+                            total_bytes: inc.total_bytes,
+                            bytes_per_sec: bps,
+                        },
+                    );
+                    *download_last_report = Some(Instant::now());
+                }
+                *active_download = Some(inc);
+            }
+            Err(err) => {
+                inc.cleanup();
+                *download_started = None;
+                *download_last_report = None;
+                push_notice(
+                    mailbox,
+                    wake_tx,
+                    SessionNotice::FileTransferStatus {
+                        ok: false,
+                        message: format!("下载失败: {err}"),
+                    },
+                );
+            }
+        }
+    }
+}
+
+async fn stream_clipboard_batch_to_peer(
+    ch: &mut ciri_transport::SecureChannel<TcpStream>,
+    batch_id: u64,
+    items: Vec<(PathBuf, String)>,
+    next_transfer_id: &mut u64,
+    file_cancel: &Arc<AtomicBool>,
+    mailbox: &Arc<Mutex<SessionMailbox>>,
+    wake_tx: &async_channel::Sender<()>,
+) -> Result<()> {
+    file_cancel.store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut rel_paths = Vec::with_capacity(items.len());
+    for (local_path, rel_path) in items {
+        let tid = *next_transfer_id;
+        *next_transfer_id = next_transfer_id.saturating_add(1);
+        let fname = local_path
+            .file_name()
+            .map_or_else(|| rel_path.clone(), |n| n.to_string_lossy().into_owned());
+        let prog_mb = mailbox.clone();
+        let prog_wk = wake_tx.clone();
+        if let Err(err) = send_file_stream_with_progress(
+            ch,
+            tid,
+            &local_path,
+            rel_path.clone(),
+            file_cancel,
+            |sent, total, bps| {
+                push_notice(
+                    &prog_mb,
+                    &prog_wk,
+                    SessionNotice::FileTransferProgress {
+                        file_name: fname.clone(),
+                        is_upload: true,
+                        transferred_bytes: sent,
+                        total_bytes: total,
+                        bytes_per_sec: bps,
+                    },
+                );
+            },
+        )
+        .await
+        {
+            push_notice(
+                mailbox,
+                wake_tx,
+                SessionNotice::FileTransferStatus {
+                    ok: false,
+                    message: format!("剪贴板文件同步中断: {err}"),
+                },
+            );
+            return Err(err);
+        }
+        rel_paths.push(rel_path);
+    }
+    if !rel_paths.is_empty() {
+        let _ = send_msg(
+            ch,
+            &SessionMessage::ClipboardFileBatchCommit {
+                batch_id,
+                rel_paths,
+            },
+        )
+        .await;
     }
     Ok(())
 }

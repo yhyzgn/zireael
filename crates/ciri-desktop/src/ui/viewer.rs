@@ -69,6 +69,13 @@ impl ZireaelApp {
                 if !this.input_active() {
                     return;
                 }
+                if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
+                    && ev.keystroke.key.eq_ignore_ascii_case("v")
+                {
+                    if let Some(session) = &this.session {
+                        session.send(EngineCommand::FlushPendingClipboardOffer);
+                    }
+                }
                 if let Some(ks) = keystroke_to_x11_keysym(
                     &ev.keystroke.key,
                     ev.keystroke.key_char.as_deref(),

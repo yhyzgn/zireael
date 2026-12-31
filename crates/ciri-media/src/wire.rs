@@ -36,6 +36,9 @@ const TAG_AUTH_FAILED: u8 = 27;
 const TAG_HOST_ACTION: u8 = 28;
 const TAG_HOST_ACTION_RESULT: u8 = 29;
 const TAG_CLIPBOARD_FILE_BATCH_COMMIT: u8 = 30;
+const TAG_FILE_CHUNK_ZSTD: u8 = 31;
+const TAG_CLIPBOARD_FILE_OFFER: u8 = 32;
+const TAG_CLIPBOARD_FILE_PULL: u8 = 33;
 
 const MAX_STRING_LEN: usize = 256;
 const MAX_CLIPBOARD_BYTES: usize = 64 * 1024;
@@ -225,6 +228,24 @@ pub enum SessionMessage {
     ClipboardFileBatchCommit {
         batch_id: u64,
         rel_paths: Vec<String>,
+    },
+    /// Zstd-compressed file chunk (adaptive: only used when compressed size < raw size).
+    FileChunkZstd {
+        transfer_id: u64,
+        offset: u64,
+        raw_len: u32,
+        zstd_data: Vec<u8>,
+    },
+    /// Lightweight metadata-only offer for large clipboard files (zero bytes transferred until pasted).
+    ClipboardFileOffer {
+        offer_id: u64,
+        file_count: u32,
+        total_bytes: u64,
+        summary: String,
+    },
+    /// Requests the peer to stream a previously offered large clipboard file batch on demand.
+    ClipboardFilePull {
+        offer_id: u64,
     },
 }
 
@@ -580,6 +601,40 @@ impl SessionMessage {
                     push_str(&mut out, p)?;
                 }
             }
+            Self::FileChunkZstd {
+                transfer_id,
+                offset,
+                raw_len,
+                zstd_data,
+            } => {
+                if (*raw_len as usize) > MAX_FILE_CHUNK_BYTES
+                    || zstd_data.len() > MAX_FILE_CHUNK_BYTES
+                {
+                    return Err(WireError::LimitExceeded("file_chunk_zstd"));
+                }
+                out.push(TAG_FILE_CHUNK_ZSTD);
+                out.extend_from_slice(&transfer_id.to_le_bytes());
+                out.extend_from_slice(&offset.to_le_bytes());
+                out.extend_from_slice(&raw_len.to_le_bytes());
+                out.extend_from_slice(&(zstd_data.len() as u32).to_le_bytes());
+                out.extend_from_slice(zstd_data);
+            }
+            Self::ClipboardFileOffer {
+                offer_id,
+                file_count,
+                total_bytes,
+                summary,
+            } => {
+                out.push(TAG_CLIPBOARD_FILE_OFFER);
+                out.extend_from_slice(&offer_id.to_le_bytes());
+                out.extend_from_slice(&file_count.to_le_bytes());
+                out.extend_from_slice(&total_bytes.to_le_bytes());
+                push_str(&mut out, summary)?;
+            }
+            Self::ClipboardFilePull { offer_id } => {
+                out.push(TAG_CLIPBOARD_FILE_PULL);
+                out.extend_from_slice(&offer_id.to_le_bytes());
+            }
         }
         Ok(out)
     }
@@ -876,6 +931,29 @@ impl SessionMessage {
                     rel_paths,
                 })
             }
+            TAG_FILE_CHUNK_ZSTD => {
+                let transfer_id = c.u64()?;
+                let offset = c.u64()?;
+                let raw_len = c.u32()?;
+                let zlen = c.u32()? as usize;
+                if (raw_len as usize) > MAX_FILE_CHUNK_BYTES || zlen > MAX_FILE_CHUNK_BYTES {
+                    return Err(WireError::LimitExceeded("file_chunk_zstd"));
+                }
+                let zstd_data = c.take(zlen)?.to_vec();
+                Ok(Self::FileChunkZstd {
+                    transfer_id,
+                    offset,
+                    raw_len,
+                    zstd_data,
+                })
+            }
+            TAG_CLIPBOARD_FILE_OFFER => Ok(Self::ClipboardFileOffer {
+                offer_id: c.u64()?,
+                file_count: c.u32()?,
+                total_bytes: c.u64()?,
+                summary: c.string()?,
+            }),
+            TAG_CLIPBOARD_FILE_PULL => Ok(Self::ClipboardFilePull { offer_id: c.u64()? }),
             other => Err(WireError::UnknownTag(other)),
         }
     }
@@ -1023,6 +1101,19 @@ mod tests {
                 batch_id: 99,
                 rel_paths: vec![".zr-clip/99/a.png".into(), ".zr-clip/99/dir/b.txt".into()],
             },
+            SessionMessage::FileChunkZstd {
+                transfer_id: 42,
+                offset: 0,
+                raw_len: 4096,
+                zstd_data: vec![0x28, 0xB5, 0x2F, 0xFD],
+            },
+            SessionMessage::ClipboardFileOffer {
+                offer_id: 7,
+                file_count: 3,
+                total_bytes: 512 * 1024 * 1024,
+                summary: "video.mp4 等 3 项 (512.0 MB)".into(),
+            },
+            SessionMessage::ClipboardFilePull { offer_id: 7 },
         ];
         for m in msgs {
             let encoded = m.encode().unwrap();

@@ -23,8 +23,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
 use crate::clipboard_files::{
-    cleanup_stale_staging_dirs, collect_clipboard_batch_files, read_system_clipboard_files_blocking,
-    resolve_batch_clipboard_targets, write_system_clipboard_files_blocking,
+    cleanup_stale_staging_dirs, plan_clipboard_batch, read_system_clipboard_files_blocking,
+    resolve_batch_clipboard_targets, write_system_clipboard_files_blocking, ClipboardBatchPlan,
     ClipboardFileSyncTracker, CLIPBOARD_STAGING_SUBDIR,
 };
 use crate::diagnostics::{log_info, log_warn};
@@ -35,8 +35,9 @@ use crate::storage::{
     now_epoch_ms, os_username, AppSettings,
 };
 use crate::transfer::{
-    list_whitelisted_for_peer, read_system_clipboard_blocking, send_file_stream,
-    write_system_clipboard_blocking, ClipboardSyncTracker, HostPolicyToggles, IncomingFileTransfer,
+    decompress_zstd_chunk, list_whitelisted_for_peer, read_system_clipboard_blocking,
+    record_in_cas, send_file_stream, try_restore_from_cas, write_system_clipboard_blocking,
+    ClipboardSyncTracker, HostPolicyToggles, IncomingFileTransfer,
 };
 
 use super::{recv_msg, send_msg, HostAuthState, HostServiceEvent};
@@ -126,6 +127,57 @@ fn build_host_decision(
     ))
 }
 
+async fn handle_host_incoming_chunk(
+    ch: &mut SecureChannel<TcpStream>,
+    decision: &ciri_access::AccessDecision,
+    active_upload: &mut Option<IncomingFileTransfer>,
+    transfer_id: u64,
+    offset: u64,
+    data: &[u8],
+) {
+    if let Some(mut inc) = active_upload.take() {
+        if inc.transfer_id != transfer_id {
+            inc.cleanup();
+            return;
+        }
+        match inc.push_chunk(offset, data) {
+            Ok(true) => {
+                if let Ok(root) = authorized_send_root(decision) {
+                    record_in_cas(&root, &inc.target_path, &inc.expected_sha256);
+                }
+                let _ = send_msg(
+                    ch,
+                    &SessionMessage::FileTransferAck {
+                        transfer_id,
+                        ok: true,
+                        detail: format!(
+                            "上传成功: {} ({} B · SHA-256 校验通过)",
+                            inc.target_path.display(),
+                            inc.total_bytes
+                        ),
+                    },
+                )
+                .await;
+            }
+            Ok(false) => {
+                *active_upload = Some(inc);
+            }
+            Err(err) => {
+                inc.cleanup();
+                let _ = send_msg(
+                    ch,
+                    &SessionMessage::FileTransferAck {
+                        transfer_id,
+                        ok: false,
+                        detail: format!("上传中断/校验失败: {err}"),
+                    },
+                )
+                .await;
+            }
+        }
+    }
+}
+
 async fn handle_host_aux_message(
     msg: SessionMessage,
     ch: &mut SecureChannel<TcpStream>,
@@ -213,6 +265,22 @@ async fn handle_host_aux_message(
             if let Some(old) = active_upload.take() {
                 old.cleanup();
             }
+            if let Ok(root) = authorized_send_root(decision) {
+                if let Ok(target) = resolve_whitelisted_path(&root, &rel_path) {
+                    if try_restore_from_cas(&root, &target, total_bytes, &sha256) {
+                        let _ = send_msg(
+                            ch,
+                            &SessionMessage::FileTransferAck {
+                                transfer_id,
+                                ok: true,
+                                detail: format!("秒传命中缓存: {rel_path} ({total_bytes} B · SHA-256)"),
+                            },
+                        )
+                        .await;
+                        return Ok(());
+                    }
+                }
+            }
             match IncomingFileTransfer::begin_whitelisted(
                 decision,
                 transfer_id,
@@ -257,45 +325,34 @@ async fn handle_host_aux_message(
             offset,
             data,
         } => {
-            if let Some(mut inc) = active_upload.take() {
-                if inc.transfer_id != transfer_id {
-                    inc.cleanup();
-                    return Ok(());
-                }
-                match inc.push_chunk(offset, &data) {
-                    Ok(true) => {
-                        let _ = send_msg(
-                            ch,
-                            &SessionMessage::FileTransferAck {
-                                transfer_id,
-                                ok: true,
-                                detail: format!(
-                                    "上传成功: {} ({} B · SHA-256 校验通过)",
-                                    inc.target_path.display(),
-                                    inc.total_bytes
-                                ),
-                            },
-                        )
-                        .await;
-                    }
-                    Ok(false) => {
-                        *active_upload = Some(inc);
-                    }
-                    Err(err) => {
-                        inc.cleanup();
-                        let _ = send_msg(
-                            ch,
-                            &SessionMessage::FileTransferAck {
-                                transfer_id,
-                                ok: false,
-                                detail: format!("上传中断/校验失败: {err}"),
-                            },
-                        )
-                        .await;
-                    }
-                }
-            }
+            handle_host_incoming_chunk(ch, decision, active_upload, transfer_id, offset, &data)
+                .await;
         }
+        SessionMessage::FileChunkZstd {
+            transfer_id,
+            offset,
+            raw_len,
+            zstd_data,
+        } => match decompress_zstd_chunk(&zstd_data, raw_len) {
+            Ok(raw) => {
+                handle_host_incoming_chunk(ch, decision, active_upload, transfer_id, offset, &raw)
+                    .await;
+            }
+            Err(err) => {
+                if let Some(inc) = active_upload.take() {
+                    inc.cleanup();
+                }
+                let _ = send_msg(
+                    ch,
+                    &SessionMessage::FileTransferAck {
+                        transfer_id,
+                        ok: false,
+                        detail: format!("上传解压失败: {err}"),
+                    },
+                )
+                .await;
+            }
+        },
         SessionMessage::FilePullReq { rel_path } => {
             let tid = *next_pull_id;
             *next_pull_id = next_pull_id.saturating_add(1);
@@ -922,6 +979,7 @@ async fn run_host_session_loop(
     let mut host_clip_tracker = ClipboardSyncTracker::default();
     let mut host_file_tracker = ClipboardFileSyncTracker::default();
     let mut next_host_clip_batch_id = 1u64;
+    let mut pending_host_offer: Option<(u64, ClipboardBatchPlan)> = None;
     let can_clip_read = decision.allowed.contains(&Capability::ClipboardRead);
     let can_file_download = authorized_receive_root(&decision).is_ok();
     if let Ok(send_root) = authorized_send_root(&decision) {
@@ -1084,6 +1142,7 @@ async fn run_host_session_loop(
                         | SessionMessage::FileListReq { .. }
                         | SessionMessage::FileSendBegin { .. }
                         | SessionMessage::FileChunk { .. }
+                        | SessionMessage::FileChunkZstd { .. }
                         | SessionMessage::FilePullReq { .. }
                         | SessionMessage::ClipboardFileBatchCommit { .. }),
                     ) => {
@@ -1097,6 +1156,43 @@ async fn run_host_session_loop(
                             &mut host_file_tracker,
                         )
                         .await?;
+                    }
+                    Ok(SessionMessage::ClipboardFilePull { offer_id }) if can_file_download => {
+                        if let Some((oid, plan)) = pending_host_offer.take() {
+                            if oid == offer_id {
+                                let mut rel_paths = Vec::with_capacity(plan.items.len());
+                                let mut all_ok = true;
+                                for (local_path, rel_path) in plan.items {
+                                    let tid = next_pull_id;
+                                    next_pull_id = next_pull_id.saturating_add(1);
+                                    if send_file_stream(
+                                        &mut ch,
+                                        tid,
+                                        &local_path,
+                                        rel_path.clone(),
+                                    )
+                                    .await
+                                    .is_err()
+                                    {
+                                        all_ok = false;
+                                        break;
+                                    }
+                                    rel_paths.push(rel_path);
+                                }
+                                if all_ok && !rel_paths.is_empty() {
+                                    let _ = send_msg(
+                                        &mut ch,
+                                        &SessionMessage::ClipboardFileBatchCommit {
+                                            batch_id: oid,
+                                            rel_paths,
+                                        },
+                                    )
+                                    .await;
+                                }
+                            } else {
+                                pending_host_offer = Some((oid, plan));
+                            }
+                        }
                     }
                     Ok(SessionMessage::HostAction { action }) => {
                         let (ok, message) = match action {
@@ -1176,34 +1272,53 @@ async fn run_host_session_loop(
                                     let batch_id = next_host_clip_batch_id;
                                     next_host_clip_batch_id =
                                         next_host_clip_batch_id.saturating_add(1);
-                                    if let Ok(items) =
-                                        collect_clipboard_batch_files(&files, batch_id)
-                                    {
-                                        let mut rel_paths = Vec::with_capacity(items.len());
-                                        let mut all_ok = true;
-                                        for (local_path, rel_path) in items {
-                                            let tid = next_pull_id;
-                                            next_pull_id = next_pull_id.saturating_add(1);
-                                            if send_file_stream(
-                                                &mut ch,
-                                                tid,
-                                                &local_path,
-                                                rel_path.clone(),
-                                            )
-                                            .await
-                                            .is_err()
-                                            {
-                                                all_ok = false;
-                                                break;
+                                    if let Ok(plan) = plan_clipboard_batch(&files, batch_id) {
+                                        if plan.items.is_empty() {
+                                            // skip empty
+                                        } else if plan.is_speculative {
+                                            pending_host_offer = None;
+                                            let mut rel_paths =
+                                                Vec::with_capacity(plan.items.len());
+                                            let mut all_ok = true;
+                                            for (local_path, rel_path) in plan.items {
+                                                let tid = next_pull_id;
+                                                next_pull_id = next_pull_id.saturating_add(1);
+                                                if send_file_stream(
+                                                    &mut ch,
+                                                    tid,
+                                                    &local_path,
+                                                    rel_path.clone(),
+                                                )
+                                                .await
+                                                .is_err()
+                                                {
+                                                    all_ok = false;
+                                                    break;
+                                                }
+                                                rel_paths.push(rel_path);
                                             }
-                                            rel_paths.push(rel_path);
-                                        }
-                                        if all_ok && !rel_paths.is_empty() {
+                                            if all_ok && !rel_paths.is_empty() {
+                                                let _ = send_msg(
+                                                    &mut ch,
+                                                    &SessionMessage::ClipboardFileBatchCommit {
+                                                        batch_id,
+                                                        rel_paths,
+                                                    },
+                                                )
+                                                .await;
+                                            }
+                                        } else {
+                                            let file_count = plan.items.len() as u32;
+                                            let total_bytes = plan.total_bytes;
+                                            let summary = plan.summary.clone();
+                                            pending_host_offer = Some((batch_id, plan));
                                             let _ = send_msg(
                                                 &mut ch,
-                                                &SessionMessage::ClipboardFileBatchCommit {
-                                                    batch_id,
-                                                    rel_paths,
+                                                &SessionMessage::ClipboardFileOffer {
+                                                    offer_id: batch_id,
+                                                    file_count,
+                                                    total_bytes,
+                                                    summary,
                                                 },
                                             )
                                             .await;

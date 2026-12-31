@@ -396,6 +396,59 @@ impl ClipboardSyncTracker {
     }
 }
 
+/// Decompresses a Zstd-encoded file chunk and validates its exact uncompressed length.
+pub fn decompress_zstd_chunk(zstd_data: &[u8], raw_len: u32) -> Result<Vec<u8>> {
+    let expected = raw_len as usize;
+    let raw = zstd::bulk::decompress(zstd_data, expected)
+        .context("zstd file chunk decompression failed")?;
+    if raw.len() != expected {
+        bail!(
+            "zstd chunk length mismatch: expected {expected}, got {}",
+            raw.len()
+        );
+    }
+    Ok(raw)
+}
+
+/// Content-addressed deduplication cache inside `<root>/.cas/<sha256>`.
+/// Enables instant 0-byte local restoration when identical files are re-copied or re-pasted.
+pub fn try_restore_from_cas(
+    cas_root: &Path,
+    target_path: &Path,
+    expected_bytes: u64,
+    sha256: &[u8; 32],
+) -> bool {
+    let cas_file = cas_root.join(".cas").join(hex::encode(sha256));
+    let Ok(meta) = fs::metadata(&cas_file) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() != expected_bytes {
+        return false;
+    }
+    if let Some(parent) = target_path.parent() {
+        if fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+    }
+    let _ = fs::remove_file(target_path);
+    fs::hard_link(&cas_file, target_path)
+        .or_else(|_| fs::copy(&cas_file, target_path).map(|_| ()))
+        .is_ok()
+}
+
+pub fn record_in_cas(cas_root: &Path, source_path: &Path, sha256: &[u8; 32]) {
+    let cas_dir = cas_root.join(".cas");
+    if fs::create_dir_all(&cas_dir).is_err() {
+        return;
+    }
+    let cas_file = cas_dir.join(hex::encode(sha256));
+    if cas_file.exists() {
+        return;
+    }
+    let _ = fs::hard_link(source_path, &cas_file)
+        .or_else(|_| fs::copy(source_path, &cas_file).map(|_| ()));
+}
+
 pub fn sha256_file(path: &Path) -> Result<(u64, [u8; 32])> {
     let mut file = File::open(path).with_context(|| format!("open {}", path.display()))?;
     let mut hasher = Sha256::new();
@@ -468,10 +521,27 @@ where
         if n == 0 {
             break;
         }
-        let chunk = SessionMessage::FileChunk {
-            transfer_id,
-            offset,
-            data: buf[..n].to_vec(),
+        let raw = &buf[..n];
+        let chunk = if n >= 1024 {
+            match zstd::bulk::compress(raw, 1) {
+                Ok(zstd_data) if zstd_data.len() * 100 < n * 92 => SessionMessage::FileChunkZstd {
+                    transfer_id,
+                    offset,
+                    raw_len: n as u32,
+                    zstd_data,
+                },
+                _ => SessionMessage::FileChunk {
+                    transfer_id,
+                    offset,
+                    data: raw.to_vec(),
+                },
+            }
+        } else {
+            SessionMessage::FileChunk {
+                transfer_id,
+                offset,
+                data: raw.to_vec(),
+            }
         };
         ch.send(&chunk.encode()?).await?;
         offset = offset.saturating_add(n as u64);
@@ -601,6 +671,31 @@ mod tests {
 
         drop(ch);
         let _ = srv.await;
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cas_dedup_restores_identical_file_and_zstd_chunk_roundtrips() {
+        let root = std::env::temp_dir().join(format!("zr-cas-zstd-{}", rand::random::<u64>()));
+        fs::create_dir_all(&root).unwrap();
+
+        // 1. Adaptive Zstd compression achieves huge savings on structured text/code payloads.
+        let sample = "Zireael remote desktop zero-latency clipboard payload!\n".repeat(4096);
+        let compressed = zstd::bulk::compress(sample.as_bytes(), 1).unwrap();
+        assert!(compressed.len() * 10 < sample.len());
+        let restored = decompress_zstd_chunk(&compressed, sample.len() as u32).unwrap();
+        assert_eq!(restored, sample.as_bytes());
+
+        // 2. CAS deduplication restores identical file with 0 network transfer.
+        let src = root.join("orig.txt");
+        fs::write(&src, sample.as_bytes()).unwrap();
+        let (len, hash) = sha256_file(&src).unwrap();
+        record_in_cas(&root, &src, &hash);
+
+        let dst = root.join("restored").join("copy.txt");
+        assert!(try_restore_from_cas(&root, &dst, len, &hash));
+        assert_eq!(fs::read(&dst).unwrap(), sample.as_bytes());
+
         let _ = fs::remove_dir_all(&root);
     }
 

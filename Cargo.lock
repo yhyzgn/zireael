@@ -1075,6 +1075,7 @@ dependencies = [
  "smallvec",
  "tokio",
  "uuid",
+ "zstd",
 ]
 
 [[package]]

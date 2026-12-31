@@ -894,8 +894,13 @@ impl ZireaelApp {
                 }
                 view.release_remote_input();
                 cx.notify();
-            } else if view.grab_requested {
-                view.sync_grab_hardware();
+            } else {
+                if let Some(session) = &view.session {
+                    session.send(EngineCommand::SyncClipboardNow);
+                }
+                if view.grab_requested {
+                    view.sync_grab_hardware();
+                }
             }
         })
         .detach();
@@ -2019,6 +2024,16 @@ impl ZireaelApp {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                     let msg = format!("已拉取远端剪贴板（{} 字节）", text.len());
                     self.show_stage_toast(false, msg, cx);
+                }
+                SessionNotice::RemoteClipboardFileOffer { offer_id, summary } => {
+                    if let Some(s) = &self.session {
+                        s.send(EngineCommand::PullRemoteClipboardOffer(offer_id));
+                    }
+                    self.show_stage_toast(
+                        false,
+                        format!("远端复制了大文件 {summary}，正在高速压缩拉取..."),
+                        cx,
+                    );
                 }
                 SessionNotice::FileTransferStatus { ok, message } => {
                     self.show_stage_toast(!ok, message, cx);
