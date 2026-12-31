@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod brand_icon;
+mod clipboard_files;
 mod diagnostics;
 mod engine;
 mod host_backend;

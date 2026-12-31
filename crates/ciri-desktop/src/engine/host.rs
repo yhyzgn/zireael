@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use ciri_access::{
-    authorized_receive_root, evaluate_effective_permissions, resolve_whitelisted_path,
-    AccessRequest, Capability, EvalContext, GrantRecord, GrantState, SceneKind, SessionMode,
+    authorized_receive_root, authorized_send_root, evaluate_effective_permissions,
+    resolve_whitelisted_path, AccessRequest, Capability, EvalContext, GrantRecord, GrantState,
+    SceneKind, SessionMode,
 };
 #[cfg(feature = "h264")]
 use ciri_media::H264Encoder;
@@ -21,6 +22,11 @@ use ciri_transport::{
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
+use crate::clipboard_files::{
+    cleanup_stale_staging_dirs, collect_clipboard_batch_files, read_system_clipboard_files_blocking,
+    resolve_batch_clipboard_targets, write_system_clipboard_files_blocking,
+    ClipboardFileSyncTracker, CLIPBOARD_STAGING_SUBDIR,
+};
 use crate::diagnostics::{log_info, log_warn};
 use crate::host_backend::HostBackend;
 use crate::host_control::{lock_host_screen, unlock_host_screen, HostSessionGuard};
@@ -127,6 +133,7 @@ async fn handle_host_aux_message(
     active_upload: &mut Option<IncomingFileTransfer>,
     next_pull_id: &mut u64,
     host_clip_tracker: &mut ClipboardSyncTracker,
+    host_file_tracker: &mut ClipboardFileSyncTracker,
 ) -> Result<()> {
     match msg {
         SessionMessage::ClipboardText { text } => {
@@ -332,6 +339,66 @@ async fn handle_host_aux_message(
                 }
             }
         }
+        SessionMessage::ClipboardFileBatchCommit {
+            batch_id,
+            rel_paths,
+        } => {
+            let root = match authorized_send_root(decision) {
+                Ok(r) => r,
+                Err(err) => {
+                    let _ = send_msg(
+                        ch,
+                        &SessionMessage::FileTransferAck {
+                            transfer_id: batch_id,
+                            ok: false,
+                            detail: format!("剪贴板文件写入被策略拒绝: {err}"),
+                        },
+                    )
+                    .await;
+                    return Ok(());
+                }
+            };
+            match resolve_batch_clipboard_targets(&root, batch_id, &rel_paths) {
+                Ok(targets) if !targets.is_empty() => {
+                    let count = targets.len();
+                    host_file_tracker.record_remote(&targets);
+                    let write_targets = targets.clone();
+                    let res = tokio::task::spawn_blocking(move || {
+                        write_system_clipboard_files_blocking(&write_targets)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+                    let (ok, detail) = match res {
+                        Ok(()) => (
+                            true,
+                            format!("已同步 {count} 项文件到远端剪贴板，在远端按 Ctrl+V 即可粘贴"),
+                        ),
+                        Err(err) => (false, format!("写入远端文件剪贴板失败: {err}")),
+                    };
+                    let _ = send_msg(
+                        ch,
+                        &SessionMessage::FileTransferAck {
+                            transfer_id: batch_id,
+                            ok,
+                            detail,
+                        },
+                    )
+                    .await;
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    let _ = send_msg(
+                        ch,
+                        &SessionMessage::FileTransferAck {
+                            transfer_id: batch_id,
+                            ok: false,
+                            detail: format!("校验剪贴板文件批次失败: {err}"),
+                        },
+                    )
+                    .await;
+                }
+            }
+        }
         _ => {}
     }
     Ok(())
@@ -409,6 +476,7 @@ async fn run_host_file_only_loop(
     let mut active_upload: Option<IncomingFileTransfer> = None;
     let mut next_pull_id = 1u64;
     let mut host_clip_tracker = ClipboardSyncTracker::default();
+    let mut host_file_tracker = ClipboardFileSyncTracker::default();
     let policy_path = default_policy_path();
 
     loop {
@@ -465,6 +533,7 @@ async fn run_host_file_only_loop(
                     &mut active_upload,
                     &mut next_pull_id,
                     &mut host_clip_tracker,
+                    &mut host_file_tracker,
                 )
                 .await?;
             }
@@ -851,7 +920,23 @@ async fn run_host_session_loop(
     let mut active_upload: Option<IncomingFileTransfer> = None;
     let mut next_pull_id = 1u64;
     let mut host_clip_tracker = ClipboardSyncTracker::default();
+    let mut host_file_tracker = ClipboardFileSyncTracker::default();
+    let mut next_host_clip_batch_id = 1u64;
     let can_clip_read = decision.allowed.contains(&Capability::ClipboardRead);
+    let can_file_download = authorized_receive_root(&decision).is_ok();
+    if let Ok(send_root) = authorized_send_root(&decision) {
+        cleanup_stale_staging_dirs(
+            &send_root.join(CLIPBOARD_STAGING_SUBDIR),
+            Duration::from_secs(3600),
+        );
+    }
+    if can_file_download {
+        if let Ok(Ok(initial_files)) =
+            tokio::task::spawn_blocking(read_system_clipboard_files_blocking).await
+        {
+            host_file_tracker.record_remote(&initial_files);
+        }
+    }
     if can_clip_read {
         if let Ok(Ok(initial)) = tokio::task::spawn_blocking(read_system_clipboard_blocking).await {
             host_clip_tracker.record_remote(&initial);
@@ -999,7 +1084,8 @@ async fn run_host_session_loop(
                         | SessionMessage::FileListReq { .. }
                         | SessionMessage::FileSendBegin { .. }
                         | SessionMessage::FileChunk { .. }
-                        | SessionMessage::FilePullReq { .. }),
+                        | SessionMessage::FilePullReq { .. }
+                        | SessionMessage::ClipboardFileBatchCommit { .. }),
                     ) => {
                         handle_host_aux_message(
                             msg,
@@ -1008,6 +1094,7 @@ async fn run_host_session_loop(
                             &mut active_upload,
                             &mut next_pull_id,
                             &mut host_clip_tracker,
+                            &mut host_file_tracker,
                         )
                         .await?;
                     }
@@ -1074,14 +1161,67 @@ async fn run_host_session_loop(
                         break;
                     }
                 }
-                if can_clip_read && last_clip_poll.elapsed() >= Duration::from_millis(1000) {
+                if (can_clip_read || can_file_download)
+                    && last_clip_poll.elapsed() >= Duration::from_millis(1000)
+                {
                     last_clip_poll = Instant::now();
-                    if let Ok(Ok(text)) =
-                        tokio::task::spawn_blocking(read_system_clipboard_blocking).await
-                    {
-                        if host_clip_tracker.observe_local(&text) {
-                            let _ =
-                                send_msg(&mut ch, &SessionMessage::ClipboardText { text }).await;
+                    let mut synced_files = false;
+                    if can_file_download {
+                        if let Ok(Ok(files)) =
+                            tokio::task::spawn_blocking(read_system_clipboard_files_blocking).await
+                        {
+                            if !files.is_empty() {
+                                synced_files = true;
+                                if host_file_tracker.observe_local(&files) {
+                                    let batch_id = next_host_clip_batch_id;
+                                    next_host_clip_batch_id =
+                                        next_host_clip_batch_id.saturating_add(1);
+                                    if let Ok(items) =
+                                        collect_clipboard_batch_files(&files, batch_id)
+                                    {
+                                        let mut rel_paths = Vec::with_capacity(items.len());
+                                        let mut all_ok = true;
+                                        for (local_path, rel_path) in items {
+                                            let tid = next_pull_id;
+                                            next_pull_id = next_pull_id.saturating_add(1);
+                                            if send_file_stream(
+                                                &mut ch,
+                                                tid,
+                                                &local_path,
+                                                rel_path.clone(),
+                                            )
+                                            .await
+                                            .is_err()
+                                            {
+                                                all_ok = false;
+                                                break;
+                                            }
+                                            rel_paths.push(rel_path);
+                                        }
+                                        if all_ok && !rel_paths.is_empty() {
+                                            let _ = send_msg(
+                                                &mut ch,
+                                                &SessionMessage::ClipboardFileBatchCommit {
+                                                    batch_id,
+                                                    rel_paths,
+                                                },
+                                            )
+                                            .await;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !synced_files && can_clip_read {
+                        if let Ok(Ok(text)) =
+                            tokio::task::spawn_blocking(read_system_clipboard_blocking).await
+                        {
+                            if host_clip_tracker.observe_local(&text) {
+                                let _ =
+                                    send_msg(&mut ch, &SessionMessage::ClipboardText { text })
+                                        .await;
+                            }
                         }
                     }
                 }

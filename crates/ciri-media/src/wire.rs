@@ -35,9 +35,11 @@ const TAG_AUTH_REQUEST: u8 = 26;
 const TAG_AUTH_FAILED: u8 = 27;
 const TAG_HOST_ACTION: u8 = 28;
 const TAG_HOST_ACTION_RESULT: u8 = 29;
+const TAG_CLIPBOARD_FILE_BATCH_COMMIT: u8 = 30;
 
 const MAX_STRING_LEN: usize = 256;
 const MAX_CLIPBOARD_BYTES: usize = 64 * 1024;
+const MAX_CLIPBOARD_BATCH_FILES: usize = 64;
 const MAX_FILE_ENTRIES: usize = 512;
 pub const MAX_FILE_CHUNK_BYTES: usize = 256 * 1024;
 const MAX_STREAMS: usize = 16;
@@ -217,6 +219,12 @@ pub enum SessionMessage {
     HostActionResult {
         ok: bool,
         message: String,
+    },
+    /// Signals that a clipboard-initiated file batch has finished streaming; the receiver
+    /// verifies all staged files in `rel_paths` and publishes them to its OS file clipboard.
+    ClipboardFileBatchCommit {
+        batch_id: u64,
+        rel_paths: Vec<String>,
     },
 }
 
@@ -558,6 +566,20 @@ impl SessionMessage {
                 out.push(u8::from(*ok));
                 push_str(&mut out, message)?;
             }
+            Self::ClipboardFileBatchCommit {
+                batch_id,
+                rel_paths,
+            } => {
+                if rel_paths.len() > MAX_CLIPBOARD_BATCH_FILES {
+                    return Err(WireError::LimitExceeded("clipboard_batch_files"));
+                }
+                out.push(TAG_CLIPBOARD_FILE_BATCH_COMMIT);
+                out.extend_from_slice(&batch_id.to_le_bytes());
+                out.extend_from_slice(&(rel_paths.len() as u16).to_le_bytes());
+                for p in rel_paths {
+                    push_str(&mut out, p)?;
+                }
+            }
         }
         Ok(out)
     }
@@ -839,6 +861,21 @@ impl SessionMessage {
                 ok: c.bool()?,
                 message: c.string()?,
             }),
+            TAG_CLIPBOARD_FILE_BATCH_COMMIT => {
+                let batch_id = c.u64()?;
+                let count = c.u16()? as usize;
+                if count > MAX_CLIPBOARD_BATCH_FILES {
+                    return Err(WireError::LimitExceeded("clipboard_batch_files"));
+                }
+                let mut rel_paths = Vec::with_capacity(count);
+                for _ in 0..count {
+                    rel_paths.push(c.string()?);
+                }
+                Ok(Self::ClipboardFileBatchCommit {
+                    batch_id,
+                    rel_paths,
+                })
+            }
             other => Err(WireError::UnknownTag(other)),
         }
     }
@@ -981,6 +1018,10 @@ mod tests {
             },
             SessionMessage::AuthFailed {
                 reason: "访问密码错误".into(),
+            },
+            SessionMessage::ClipboardFileBatchCommit {
+                batch_id: 99,
+                rel_paths: vec![".zr-clip/99/a.png".into(), ".zr-clip/99/dir/b.txt".into()],
             },
         ];
         for m in msgs {

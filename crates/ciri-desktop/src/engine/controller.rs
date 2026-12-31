@@ -14,6 +14,11 @@ use smallvec::SmallVec;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
+use crate::clipboard_files::{
+    cleanup_stale_staging_dirs, collect_clipboard_batch_files, local_clipboard_staging_root,
+    read_system_clipboard_files_blocking, resolve_batch_clipboard_targets,
+    write_system_clipboard_files_blocking, ClipboardFileSyncTracker, CLIPBOARD_STAGING_SUBDIR,
+};
 use crate::diagnostics::{log_error, log_info, log_trace, log_warn};
 use crate::storage::{
     default_identity_path, load_or_create_identity, now_epoch_ms, parse_fingerprint_hex,
@@ -208,7 +213,20 @@ pub(super) async fn run_controller(
     let mut download_started: Option<Instant> = None;
     let mut download_last_report: Option<Instant> = None;
     let mut ctrl_clip_tracker = ClipboardSyncTracker::default();
+    let mut ctrl_file_tracker = ClipboardFileSyncTracker::default();
+    let mut next_clip_batch_id = 1u64;
     if !file_only {
+        let staging_root = local_clipboard_staging_root();
+        let _ = std::fs::create_dir_all(&staging_root);
+        cleanup_stale_staging_dirs(
+            &staging_root.join(CLIPBOARD_STAGING_SUBDIR),
+            Duration::from_secs(3600),
+        );
+        if let Ok(Ok(initial_files)) =
+            tokio::task::spawn_blocking(read_system_clipboard_files_blocking).await
+        {
+            ctrl_file_tracker.record_remote(&initial_files);
+        }
         if let Ok(Ok(initial)) = tokio::task::spawn_blocking(read_system_clipboard_blocking).await {
             ctrl_clip_tracker.record_remote(&initial);
         }
@@ -507,12 +525,33 @@ pub(super) async fn run_controller(
                         if let Some(old) = active_download.take() {
                             old.cleanup();
                         }
-                        let dest = pending_download_dest.take().unwrap_or_else(|| {
-                            let file_name = std::path::Path::new(&rel_path)
-                                .file_name()
-                                .map_or_else(|| "download.bin".into(), |n| n.to_os_string());
-                            crate::transfer::default_local_transfer_dir().join(file_name)
-                        });
+                        let is_clip_staged =
+                            rel_path.starts_with(&format!("{CLIPBOARD_STAGING_SUBDIR}/"));
+                        let dest = if is_clip_staged {
+                            let staging_root = local_clipboard_staging_root();
+                            let _ = std::fs::create_dir_all(&staging_root);
+                            match ciri_access::resolve_whitelisted_path(&staging_root, &rel_path) {
+                                Ok(p) => p,
+                                Err(err) => {
+                                    push_notice(
+                                        &mailbox,
+                                        &wake_tx,
+                                        SessionNotice::FileTransferStatus {
+                                            ok: false,
+                                            message: format!("拒绝非法剪贴板文件路径: {err}"),
+                                        },
+                                    );
+                                    continue;
+                                }
+                            }
+                        } else {
+                            pending_download_dest.take().unwrap_or_else(|| {
+                                let file_name = std::path::Path::new(&rel_path)
+                                    .file_name()
+                                    .map_or_else(|| "download.bin".into(), |n| n.to_os_string());
+                                crate::transfer::default_local_transfer_dir().join(file_name)
+                            })
+                        };
                         match IncomingFileTransfer::begin_local_download(
                             transfer_id,
                             dest.clone(),
@@ -664,6 +703,53 @@ pub(super) async fn run_controller(
                             SessionNotice::HostActionResult { ok, message },
                         );
                     }
+                    SessionMessage::ClipboardFileBatchCommit {
+                        batch_id,
+                        rel_paths,
+                    } => {
+                        let staging_root = local_clipboard_staging_root();
+                        match resolve_batch_clipboard_targets(&staging_root, batch_id, &rel_paths) {
+                            Ok(targets) if !targets.is_empty() => {
+                                let count = targets.len();
+                                ctrl_file_tracker.record_remote(&targets);
+                                let write_targets = targets.clone();
+                                let res = tokio::task::spawn_blocking(move || {
+                                    write_system_clipboard_files_blocking(&write_targets)
+                                })
+                                .await
+                                .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+                                match res {
+                                    Ok(()) => push_notice(
+                                        &mailbox,
+                                        &wake_tx,
+                                        SessionNotice::FileTransferStatus {
+                                            ok: true,
+                                            message: format!(
+                                                "已同步远端 {count} 项文件到本机剪贴板，直接 Ctrl+V 即可粘贴"
+                                            ),
+                                        },
+                                    ),
+                                    Err(err) => push_notice(
+                                        &mailbox,
+                                        &wake_tx,
+                                        SessionNotice::FileTransferStatus {
+                                            ok: false,
+                                            message: format!("写入本机文件剪贴板失败: {err}"),
+                                        },
+                                    ),
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(err) => push_notice(
+                                &mailbox,
+                                &wake_tx,
+                                SessionNotice::FileTransferStatus {
+                                    ok: false,
+                                    message: format!("校验远端剪贴板文件失败: {err}"),
+                                },
+                            ),
+                        }
+                    }
                     SessionMessage::RevokeNotice { reason } => {
                         bail!("会话已被被控端撤销: {reason}");
                     }
@@ -671,6 +757,89 @@ pub(super) async fn run_controller(
                 }
             }
             _ = clip_tick.tick(), if !file_only => {
+                if let Ok(Ok(files)) =
+                    tokio::task::spawn_blocking(read_system_clipboard_files_blocking).await
+                {
+                    if !files.is_empty() {
+                        if ctrl_file_tracker.observe_local(&files) {
+                            let batch_id = next_clip_batch_id;
+                            next_clip_batch_id = next_clip_batch_id.saturating_add(1);
+                            match collect_clipboard_batch_files(&files, batch_id) {
+                                Ok(items) if !items.is_empty() => {
+                                    file_cancel.store(false, std::sync::atomic::Ordering::SeqCst);
+                                    let mut rel_paths = Vec::with_capacity(items.len());
+                                    let mut all_ok = true;
+                                    for (local_path, rel_path) in items {
+                                        let tid = next_transfer_id;
+                                        next_transfer_id = next_transfer_id.saturating_add(1);
+                                        let fname = local_path.file_name().map_or_else(
+                                            || rel_path.clone(),
+                                            |n| n.to_string_lossy().into_owned(),
+                                        );
+                                        let prog_mb = mailbox.clone();
+                                        let prog_wk = wake_tx.clone();
+                                        if let Err(err) = send_file_stream_with_progress(
+                                            &mut ch,
+                                            tid,
+                                            &local_path,
+                                            rel_path.clone(),
+                                            &file_cancel,
+                                            |sent, total, bps| {
+                                                push_notice(
+                                                    &prog_mb,
+                                                    &prog_wk,
+                                                    SessionNotice::FileTransferProgress {
+                                                        file_name: fname.clone(),
+                                                        is_upload: true,
+                                                        transferred_bytes: sent,
+                                                        total_bytes: total,
+                                                        bytes_per_sec: bps,
+                                                    },
+                                                );
+                                            },
+                                        )
+                                        .await
+                                        {
+                                            push_notice(
+                                                &mailbox,
+                                                &wake_tx,
+                                                SessionNotice::FileTransferStatus {
+                                                    ok: false,
+                                                    message: format!("剪贴板文件同步中断: {err}"),
+                                                },
+                                            );
+                                            all_ok = false;
+                                            break;
+                                        }
+                                        rel_paths.push(rel_path);
+                                    }
+                                    if all_ok && !rel_paths.is_empty() {
+                                        let _ = send_msg(
+                                            &mut ch,
+                                            &SessionMessage::ClipboardFileBatchCommit {
+                                                batch_id,
+                                                rel_paths,
+                                            },
+                                        )
+                                        .await;
+                                    }
+                                }
+                                Ok(_) => {}
+                                Err(err) => {
+                                    push_notice(
+                                        &mailbox,
+                                        &wake_tx,
+                                        SessionNotice::FileTransferStatus {
+                                            ok: false,
+                                            message: err.to_string(),
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
                 if let Ok(Ok(text)) = tokio::task::spawn_blocking(read_system_clipboard_blocking).await {
                     if ctrl_clip_tracker.observe_local(&text) {
                         let _ = send_msg(&mut ch, &SessionMessage::ClipboardText { text }).await;
