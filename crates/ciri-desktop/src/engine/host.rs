@@ -1,0 +1,1217 @@
+use std::collections::BTreeSet;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Context, Result};
+use ciri_access::{
+    authorized_receive_root, evaluate_effective_permissions, resolve_whitelisted_path,
+    AccessRequest, Capability, EvalContext, GrantRecord, GrantState, SceneKind, SessionMode,
+};
+#[cfg(feature = "h264")]
+use ciri_media::H264Encoder;
+use ciri_media::{
+    ExactFrame, ExactTileEncoder, HostActionKind, MediaMode, SessionMessage, StreamDescriptor,
+    MOTION_DIRTY_TILE_THRESHOLD,
+};
+use ciri_transport::{
+    ed25519_fingerprint, ed25519_fingerprint_hex, handshake_responder, HbbsClient, RelayConfig,
+    SecureChannel, SecureError,
+};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+
+use crate::diagnostics::{log_info, log_warn};
+use crate::host_backend::HostBackend;
+use crate::host_control::{lock_host_screen, unlock_host_screen, HostSessionGuard};
+use crate::storage::{
+    default_identity_path, default_policy_path, load_or_create_identity, load_or_init_policy,
+    now_epoch_ms, os_username, AppSettings,
+};
+use crate::transfer::{
+    list_whitelisted_for_peer, read_system_clipboard_blocking, send_file_stream,
+    write_system_clipboard_blocking, ClipboardSyncTracker, HostPolicyToggles, IncomingFileTransfer,
+};
+
+use super::{recv_msg, send_msg, HostAuthState, HostServiceEvent};
+
+fn build_host_decision(
+    descriptors: &[StreamDescriptor],
+    allow_input: bool,
+    toggles: &HostPolicyToggles,
+    mode: SessionMode,
+    scene: SceneKind,
+    host_fp_hex: &str,
+    peer_fp_hex: &str,
+) -> Result<ciri_access::AccessDecision> {
+    let policy_path = default_policy_path();
+    let mut access_store = load_or_init_policy(&policy_path)?;
+    if access_store.global_paused {
+        bail!("host policy paused");
+    }
+    if access_store.grants.iter().any(|g| {
+        g.controller_key_fp.eq_ignore_ascii_case(peer_fp_hex)
+            && matches!(g.state, GrantState::Revoked | GrantState::Paused)
+    }) {
+        bail!("grant revoked");
+    }
+
+    let now_ms = now_epoch_ms();
+    let mut scopes = BTreeSet::new();
+    for d in descriptors {
+        scopes.insert(Capability::ViewDisplay(d.mapping_id.clone()));
+    }
+    if allow_input && !toggles.view_only_default {
+        scopes.insert(Capability::Input);
+    }
+    if toggles.allow_clipboard_read {
+        scopes.insert(Capability::ClipboardRead);
+    }
+    if toggles.allow_clipboard_write {
+        scopes.insert(Capability::ClipboardWrite);
+    }
+    let root_str = toggles.shared_dir.display().to_string();
+    if toggles.allow_file_upload {
+        scopes.insert(Capability::FilesSend(root_str.clone()));
+    }
+    if toggles.allow_file_download {
+        scopes.insert(Capability::FilesReceive(root_str));
+    }
+
+    let grant_id = format!("session-{}", &peer_fp_hex[..peer_fp_hex.len().min(12)]);
+    let grant = access_store.upsert_grant(
+        GrantRecord {
+            grant_id,
+            controller_key_fp: peer_fp_hex.to_owned(),
+            host_key_fp: host_fp_hex.to_owned(),
+            target_os_user: os_username(),
+            scopes: scopes.clone(),
+            allowed_scenes: [SceneKind::LanDirect, SceneKind::Relay]
+                .into_iter()
+                .collect(),
+            created_at_ms: now_ms,
+            expires_at_ms: None,
+            state: GrantState::Active,
+            policy_version: 0,
+        },
+        now_ms,
+    );
+    access_store.save_atomic(&policy_path)?;
+    let ctx = EvalContext {
+        global_paused: access_store.global_paused,
+        current_policy_version: access_store.policy_version,
+        local_policy_ceiling: scopes.clone(),
+        os_capabilities: scopes.clone(),
+        negotiated_capabilities: scopes.clone(),
+        grant: Some(grant),
+    };
+    Ok(evaluate_effective_permissions(
+        &AccessRequest {
+            requested: scopes,
+            mode,
+            scene,
+            peer_verified: true,
+            controller_key_fp: peer_fp_hex.to_owned(),
+            host_key_fp: host_fp_hex.to_owned(),
+            target_os_user: os_username(),
+            now_ms,
+        },
+        &ctx,
+    ))
+}
+
+async fn handle_host_aux_message(
+    msg: SessionMessage,
+    ch: &mut SecureChannel<TcpStream>,
+    decision: &ciri_access::AccessDecision,
+    active_upload: &mut Option<IncomingFileTransfer>,
+    next_pull_id: &mut u64,
+    host_clip_tracker: &mut ClipboardSyncTracker,
+) -> Result<()> {
+    match msg {
+        SessionMessage::ClipboardText { text } => {
+            if !decision.allowed.contains(&Capability::ClipboardWrite) {
+                let _ = send_msg(
+                    ch,
+                    &SessionMessage::FileTransferAck {
+                        transfer_id: 0,
+                        ok: false,
+                        detail: "剪贴板写入被宿主安全策略拒绝".into(),
+                    },
+                )
+                .await;
+                return Ok(());
+            }
+            host_clip_tracker.record_remote(&text);
+            let res = tokio::task::spawn_blocking(move || write_system_clipboard_blocking(&text))
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+            let (ok, detail) = match res {
+                Ok(()) => (true, "已将文本写入远端剪贴板".into()),
+                Err(err) => (false, format!("写入远端剪贴板失败: {err}")),
+            };
+            let _ = send_msg(
+                ch,
+                &SessionMessage::FileTransferAck {
+                    transfer_id: 0,
+                    ok,
+                    detail,
+                },
+            )
+            .await;
+        }
+        SessionMessage::ClipboardPullReq => {
+            if !decision.allowed.contains(&Capability::ClipboardRead) {
+                let _ = send_msg(
+                    ch,
+                    &SessionMessage::FileTransferAck {
+                        transfer_id: 0,
+                        ok: false,
+                        detail: "剪贴板读取被宿主安全策略拒绝".into(),
+                    },
+                )
+                .await;
+                return Ok(());
+            }
+            let res = tokio::task::spawn_blocking(read_system_clipboard_blocking)
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+            match res {
+                Ok(text) => {
+                    let _ = send_msg(ch, &SessionMessage::ClipboardText { text }).await;
+                }
+                Err(err) => {
+                    let _ = send_msg(
+                        ch,
+                        &SessionMessage::FileTransferAck {
+                            transfer_id: 0,
+                            ok: false,
+                            detail: format!("读取远端剪贴板失败: {err}"),
+                        },
+                    )
+                    .await;
+                }
+            }
+        }
+        SessionMessage::FileListReq { rel_path } => {
+            let resp = list_whitelisted_for_peer(decision, &rel_path);
+            let _ = send_msg(ch, &resp).await;
+        }
+        SessionMessage::FileSendBegin {
+            transfer_id,
+            rel_path,
+            total_bytes,
+            sha256,
+        } => {
+            if let Some(old) = active_upload.take() {
+                old.cleanup();
+            }
+            match IncomingFileTransfer::begin_whitelisted(
+                decision,
+                transfer_id,
+                &rel_path,
+                total_bytes,
+                sha256,
+            ) {
+                Ok(inc) => {
+                    if total_bytes == 0 {
+                        let (ok, detail) = match inc.finalize_empty() {
+                            Ok(()) => (true, format!("已上传空文件 {rel_path} (SHA-256 校验通过)")),
+                            Err(err) => (false, format!("上传失败: {err}")),
+                        };
+                        let _ = send_msg(
+                            ch,
+                            &SessionMessage::FileTransferAck {
+                                transfer_id,
+                                ok,
+                                detail,
+                            },
+                        )
+                        .await;
+                    } else {
+                        *active_upload = Some(inc);
+                    }
+                }
+                Err(err) => {
+                    let _ = send_msg(
+                        ch,
+                        &SessionMessage::FileTransferAck {
+                            transfer_id,
+                            ok: false,
+                            detail: format!("上传被策略/白名单拒绝: {err}"),
+                        },
+                    )
+                    .await;
+                }
+            }
+        }
+        SessionMessage::FileChunk {
+            transfer_id,
+            offset,
+            data,
+        } => {
+            if let Some(mut inc) = active_upload.take() {
+                if inc.transfer_id != transfer_id {
+                    inc.cleanup();
+                    return Ok(());
+                }
+                match inc.push_chunk(offset, &data) {
+                    Ok(true) => {
+                        let _ = send_msg(
+                            ch,
+                            &SessionMessage::FileTransferAck {
+                                transfer_id,
+                                ok: true,
+                                detail: format!(
+                                    "上传成功: {} ({} B · SHA-256 校验通过)",
+                                    inc.target_path.display(),
+                                    inc.total_bytes
+                                ),
+                            },
+                        )
+                        .await;
+                    }
+                    Ok(false) => {
+                        *active_upload = Some(inc);
+                    }
+                    Err(err) => {
+                        inc.cleanup();
+                        let _ = send_msg(
+                            ch,
+                            &SessionMessage::FileTransferAck {
+                                transfer_id,
+                                ok: false,
+                                detail: format!("上传中断/校验失败: {err}"),
+                            },
+                        )
+                        .await;
+                    }
+                }
+            }
+        }
+        SessionMessage::FilePullReq { rel_path } => {
+            let tid = *next_pull_id;
+            *next_pull_id = next_pull_id.saturating_add(1);
+            let target = authorized_receive_root(decision)
+                .and_then(|root| resolve_whitelisted_path(&root, &rel_path));
+            match target {
+                Ok(path) if path.is_file() => {
+                    if let Err(err) = send_file_stream(ch, tid, &path, rel_path).await {
+                        let _ = send_msg(
+                            ch,
+                            &SessionMessage::FileTransferAck {
+                                transfer_id: tid,
+                                ok: false,
+                                detail: format!("发送文件失败: {err}"),
+                            },
+                        )
+                        .await;
+                    }
+                }
+                Ok(_) => {
+                    let _ = send_msg(
+                        ch,
+                        &SessionMessage::FileTransferAck {
+                            transfer_id: tid,
+                            ok: false,
+                            detail: format!("目标不是可读文件: {rel_path}"),
+                        },
+                    )
+                    .await;
+                }
+                Err(err) => {
+                    let _ = send_msg(
+                        ch,
+                        &SessionMessage::FileTransferAck {
+                            transfer_id: tid,
+                            ok: false,
+                            detail: format!("下载被策略/白名单拒绝: {err}"),
+                        },
+                    )
+                    .await;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(super) async fn run_inprocess_file_only_host(
+    ready_tx: tokio::sync::oneshot::Sender<Result<(String, String)>>,
+    toggles: HostPolicyToggles,
+) -> Result<()> {
+    let host_key = load_or_create_identity(&default_identity_path("host"))?;
+    let host_fp_hex = ed25519_fingerprint_hex(&host_key.verifying_key());
+    let ctrl_key = load_or_create_identity(&default_identity_path("controller"))?;
+    let expected_ctrl_fp = ed25519_fingerprint(&ctrl_key.verifying_key());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let bound_addr = listener.local_addr()?.to_string();
+    let _ = ready_tx.send(Ok((bound_addr, host_fp_hex.clone())));
+
+    let (tcp, _) = listener.accept().await?;
+    let _ = tcp.set_nodelay(true);
+    let wait = Duration::from_secs(15);
+    let mut ch = handshake_responder(tcp, &host_key, Some(&expected_ctrl_fp), wait).await?;
+    let _ = recv_msg(&mut ch, Duration::from_secs(5)).await;
+    run_host_file_only_loop(ch, toggles, SceneKind::LanDirect, host_fp_hex, None).await
+}
+
+async fn run_host_file_only_loop(
+    mut ch: SecureChannel<TcpStream>,
+    toggles: HostPolicyToggles,
+    scene: SceneKind,
+    host_fp_hex: String,
+    event_tx: Option<async_channel::Sender<HostServiceEvent>>,
+) -> Result<()> {
+    let wait = Duration::from_secs(15);
+    let peer_fp_hex = ch.peer.fingerprint_hex();
+    let decision = match build_host_decision(
+        &[],
+        false,
+        &toggles,
+        SessionMode::FileOnly,
+        scene,
+        &host_fp_hex,
+        &peer_fp_hex,
+    ) {
+        Ok(d) => d,
+        Err(err) => {
+            let _ = send_msg(
+                &mut ch,
+                &SessionMessage::RevokeNotice {
+                    reason: err.to_string(),
+                },
+            )
+            .await;
+            return Err(err);
+        }
+    };
+
+    send_msg(
+        &mut ch,
+        &SessionMessage::HostReady {
+            streams: Vec::new(),
+            active_stream_index: 0,
+            can_input: false,
+        },
+    )
+    .await?;
+
+    let mut host_guard = HostSessionGuard::enter(
+        toggles.privacy_mode_on_connect,
+        toggles.privacy_style.clone(),
+        toggles.mute_audio_on_connect,
+        toggles.lock_on_disconnect,
+        event_tx,
+    );
+    let mut active_upload: Option<IncomingFileTransfer> = None;
+    let mut next_pull_id = 1u64;
+    let mut host_clip_tracker = ClipboardSyncTracker::default();
+    let policy_path = default_policy_path();
+
+    loop {
+        match recv_msg(&mut ch, wait).await {
+            Ok(msg) => {
+                let latest_store = load_or_init_policy(&policy_path)?;
+                if !latest_store.is_decision_still_valid(&decision, now_epoch_ms()) {
+                    let _ = send_msg(
+                        &mut ch,
+                        &SessionMessage::RevokeNotice {
+                            reason: "授权已撤销".into(),
+                        },
+                    )
+                    .await;
+                    break;
+                }
+                if let SessionMessage::HostAction { action } = msg {
+                    let (ok, message) = match action {
+                        HostActionKind::LockScreen => match lock_host_screen() {
+                            Ok(m) => (true, m),
+                            Err(e) => (false, e),
+                        },
+                        HostActionKind::UnlockScreen => {
+                            if !toggles.allow_remote_unlock {
+                                (
+                                    false,
+                                    "被控端未开启「允许远端解锁锁屏」安全选项".into(),
+                                )
+                            } else {
+                                match unlock_host_screen() {
+                                    Ok(m) => (true, m),
+                                    Err(e) => (false, e),
+                                }
+                            }
+                        }
+                        HostActionKind::SetPrivacyMode(enabled) => {
+                            match host_guard.set_privacy(enabled) {
+                                Ok(m) => (true, m),
+                                Err(e) => (false, e),
+                            }
+                        }
+                    };
+                    let _ = send_msg(
+                        &mut ch,
+                        &SessionMessage::HostActionResult { ok, message },
+                    )
+                    .await;
+                    continue;
+                }
+                handle_host_aux_message(
+                    msg,
+                    &mut ch,
+                    &decision,
+                    &mut active_upload,
+                    &mut next_pull_id,
+                    &mut host_clip_tracker,
+                )
+                .await?;
+            }
+            Err(err) if matches!(err.downcast_ref::<SecureError>(), Some(SecureError::Timeout)) => {
+                continue;
+            }
+            Err(_) => break,
+        }
+    }
+    if let Some(inc) = active_upload {
+        inc.cleanup();
+    }
+    Ok(())
+}
+
+pub(super) async fn run_inprocess_loopback_host(
+    ready_tx: tokio::sync::oneshot::Sender<Result<(String, String)>>,
+    toggles: HostPolicyToggles,
+) -> Result<()> {
+    let host_key = load_or_create_identity(&default_identity_path("host"))?;
+    let host_fp_hex = ed25519_fingerprint_hex(&host_key.verifying_key());
+    let ctrl_key = load_or_create_identity(&default_identity_path("controller"))?;
+    let expected_ctrl_fp = ed25519_fingerprint(&ctrl_key.verifying_key());
+
+    let policy_path = default_policy_path();
+    let access_store = load_or_init_policy(&policy_path)?;
+    if access_store.global_paused {
+        let _ = ready_tx.send(Err(anyhow::anyhow!("被控端当前处于全局暂停状态")));
+        return Ok(());
+    }
+
+    let frame_notify = Arc::new(tokio::sync::Notify::new());
+    let notify_cap = Arc::clone(&frame_notify);
+    let (backend, descriptors) = match HostBackend::open(Arc::new(move || notify_cap.notify_one())).await {
+        Ok(pair) => pair,
+        Err(err) => {
+            let _ = ready_tx.send(Err(err));
+            return Ok(());
+        }
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let bound_addr = listener.local_addr()?.to_string();
+    let _ = ready_tx.send(Ok((bound_addr, host_fp_hex.clone())));
+
+    let (tcp, _) = listener.accept().await?;
+    let _ = tcp.set_nodelay(true);
+    let wait = Duration::from_secs(15);
+    let mut ch = match handshake_responder(tcp, &host_key, Some(&expected_ctrl_fp), wait).await {
+        Ok(c) => c,
+        Err(err) => {
+            backend.close().await;
+            return Err(err.into());
+        }
+    };
+    let _ = recv_msg(&mut ch, Duration::from_secs(5)).await;
+
+    run_host_session_loop(
+        backend,
+        frame_notify,
+        descriptors,
+        ch,
+        false,
+        toggles,
+        SceneKind::LanDirect,
+        host_fp_hex,
+        None,
+    )
+    .await
+}
+
+async fn authenticate_incoming_peer(
+    ch: &mut SecureChannel<TcpStream>,
+    auth: &Arc<Mutex<HostAuthState>>,
+) -> Result<bool> {
+    let wait = Duration::from_secs(12);
+    let msg = recv_msg(ch, wait)
+        .await
+        .context("等待对端身份验证超时")?;
+    let (password, file_only) = match msg {
+        SessionMessage::AuthRequest {
+            password,
+            file_only,
+        } => (password, file_only),
+        _ => {
+            let _ = send_msg(
+                ch,
+                &SessionMessage::AuthFailed {
+                    reason: "请升级客户端后使用密码连接".into(),
+                },
+            )
+            .await;
+            bail!("未收到密码验证请求");
+        }
+    };
+    let peer_fp = ch.peer.fingerprint_hex();
+    let verdict = match auth.lock() {
+        Ok(mut guard) => guard.verify(&peer_fp, &password),
+        Err(_) => Err("内部认证状态异常".into()),
+    };
+    if let Err(reason) = verdict {
+        log_warn(
+            "host-auth",
+            &format!(
+                "拒绝未通过认证的接入 peer={} reason={reason}",
+                &peer_fp[..peer_fp.len().min(12)]
+            ),
+        );
+        let _ = send_msg(ch, &SessionMessage::AuthFailed { reason: reason.clone() }).await;
+        bail!("{reason}");
+    }
+    log_info(
+        "host-auth",
+        &format!(
+            "允许接入 peer={} file_only={file_only}",
+            &peer_fp[..peer_fp.len().min(12)]
+        ),
+    );
+    Ok(file_only)
+}
+
+async fn serve_incoming_tcp(
+    tcp: TcpStream,
+    scene: SceneKind,
+    host_key: &ed25519_dalek::SigningKey,
+    host_fp_hex: &str,
+    auth: &Arc<Mutex<HostAuthState>>,
+    toggles: &Arc<Mutex<HostPolicyToggles>>,
+    event_tx: &async_channel::Sender<HostServiceEvent>,
+) {
+    let _ = tcp.set_nodelay(true);
+    let wait = Duration::from_secs(15);
+    let mut ch = match handshake_responder(tcp, host_key, None, wait).await {
+        Ok(c) => c,
+        Err(err) => {
+            let _ = event_tx.try_send(HostServiceEvent::Status(format!(
+                "已拒绝异常连接: {err}"
+            )));
+            return;
+        }
+    };
+
+    let file_only = match authenticate_incoming_peer(&mut ch, auth).await {
+        Ok(fo) => fo,
+        Err(err) => {
+            let _ = event_tx.try_send(HostServiceEvent::Status(format!(
+                "已拦截未通过验证的连接 ({err})"
+            )));
+            return;
+        }
+    };
+
+    let snap_toggles = toggles
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
+    if file_only {
+        let _ = event_tx.try_send(HostServiceEvent::Status("远端文件传输连接中...".into()));
+        let _ = run_host_file_only_loop(
+            ch,
+            snap_toggles,
+            scene,
+            host_fp_hex.to_owned(),
+            Some(event_tx.clone()),
+        )
+        .await;
+    } else {
+        let frame_notify = Arc::new(tokio::sync::Notify::new());
+        let notify_cap = Arc::clone(&frame_notify);
+        let (backend, descriptors) =
+            match HostBackend::open(Arc::new(move || notify_cap.notify_one())).await {
+                Ok(pair) => pair,
+                Err(err) => {
+                    let _ = send_msg(
+                        &mut ch,
+                        &SessionMessage::RevokeNotice {
+                            reason: format!("屏幕采集权限未就绪: {err}"),
+                        },
+                    )
+                    .await;
+                    let _ = event_tx.try_send(HostServiceEvent::Status(format!(
+                        "桌面采集授权失败: {err}"
+                    )));
+                    return;
+                }
+            };
+        let _ = event_tx.try_send(HostServiceEvent::Status(format!(
+            "远端正在控制本机（{} 块屏幕）",
+            descriptors.len()
+        )));
+        let allow_input = !snap_toggles.view_only_default;
+        let _ = run_host_session_loop(
+            backend,
+            frame_notify,
+            descriptors,
+            ch,
+            allow_input,
+            snap_toggles,
+            scene,
+            host_fp_hex.to_owned(),
+            Some(event_tx.clone()),
+        )
+        .await;
+    }
+
+    if let Ok(mut guard) = auth.lock() {
+        if let Some(new_pw) = guard.maybe_rotate_temp_password() {
+            let _ = event_tx.try_send(HostServiceEvent::TempPasswordRotated(new_pw));
+        }
+    }
+}
+
+pub(super) struct AbortOnDrop(pub(super) Vec<tokio::task::JoinHandle<()>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        for handle in &self.0 {
+            handle.abort();
+        }
+    }
+}
+
+pub(super) async fn run_combined_host(
+    settings: AppSettings,
+    auth: Arc<Mutex<HostAuthState>>,
+    toggles: Arc<Mutex<HostPolicyToggles>>,
+    lan_discoverable: Arc<AtomicBool>,
+    event_tx: async_channel::Sender<HostServiceEvent>,
+) -> Result<()> {
+    let host_key = load_or_create_identity(&default_identity_path("host"))?;
+    let host_fp_hex = ed25519_fingerprint_hex(&host_key.verifying_key());
+    let policy_path = default_policy_path();
+
+    let (incoming_tx, mut incoming_rx) = mpsc::channel::<(TcpStream, SceneKind)>(8);
+    let mut bg_tasks = AbortOnDrop(Vec::new());
+    let mut modes = Vec::new();
+
+    if settings.direct_listen_port > 0 {
+        let bind_addr = format!("0.0.0.0:{}", settings.direct_listen_port);
+        if let Ok(listener) = TcpListener::bind(&bind_addr).await {
+            modes.push(format!("局域网 :{}", settings.direct_listen_port));
+            let tx = incoming_tx.clone();
+            bg_tasks.0.push(tokio::spawn(async move {
+                while let Ok((tcp, _)) = listener.accept().await {
+                    if tx.send((tcp, SceneKind::LanDirect)).await.is_err() {
+                        break;
+                    }
+                }
+            }));
+
+            let hostname = std::env::var("HOSTNAME")
+                .or_else(|_| std::env::var("COMPUTERNAME"))
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    std::fs::read_to_string("/etc/hostname")
+                        .ok()
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or_else(|| "zireael-host".into());
+            let disc_bind = std::net::SocketAddr::from((
+                [0, 0, 0, 0],
+                crate::lan_discovery::LAN_DISCOVERY_PORT,
+            ));
+            bg_tasks.0.push(tokio::spawn(crate::lan_discovery::run_lan_responder(
+                disc_bind,
+                settings.device_id.clone(),
+                hostname,
+                settings.direct_listen_port,
+                lan_discoverable,
+            )));
+        }
+    }
+
+    if settings.has_relay_server() {
+        modes.push("服务器在线".into());
+        let client = HbbsClient::new(RelayConfig {
+            rendezvous_addr: settings.server_addr.clone(),
+            relay_addr: settings.relay_addr.clone(),
+            server_public_key: settings.server_key.clone(),
+            timeout: Duration::from_secs(10),
+        });
+        let device_id = settings.device_id.clone();
+        let host_uuid = uuid::Uuid::new_v4().as_bytes().to_vec();
+        let host_pk = host_key.verifying_key().to_bytes();
+        let tx = incoming_tx.clone();
+        bg_tasks.0.push(tokio::spawn(async move {
+            loop {
+                match client
+                    .host_register_and_accept_relay(&device_id, &host_uuid, &host_pk, Duration::ZERO)
+                    .await
+                {
+                    Ok((_uuid, tcp)) => {
+                        if tx.send((tcp, SceneKind::Relay)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                    }
+                }
+            }
+        }));
+    }
+    drop(incoming_tx);
+
+    if modes.is_empty() {
+        bail!("未配置可用服务器地址且直连端口不可用");
+    }
+    let ready_summary = format!("就绪 · {}", modes.join(" · "));
+
+    loop {
+        let access_store = load_or_init_policy(&policy_path)?;
+        if access_store.global_paused {
+            bail!("已全局暂停远端接入，请在「设置 → 安全与密码」恢复");
+        }
+        let _ = event_tx.try_send(HostServiceEvent::Status(ready_summary.clone()));
+        let Some((tcp, scene)) = incoming_rx.recv().await else {
+            break;
+        };
+        let access_store = load_or_init_policy(&policy_path)?;
+        if access_store.global_paused {
+            drop(tcp);
+            continue;
+        }
+        serve_incoming_tcp(
+            tcp,
+            scene,
+            &host_key,
+            &host_fp_hex,
+            &auth,
+            &toggles,
+            &event_tx,
+        )
+        .await;
+    }
+
+    drop(bg_tasks);
+    Ok(())
+}
+
+async fn run_host_session_loop(
+    mut backend: HostBackend,
+    frame_notify: Arc<tokio::sync::Notify>,
+    descriptors: Vec<StreamDescriptor>,
+    mut ch: SecureChannel<TcpStream>,
+    allow_input: bool,
+    toggles: HostPolicyToggles,
+    scene: SceneKind,
+    host_fp_hex: String,
+    event_tx: Option<async_channel::Sender<HostServiceEvent>>,
+) -> Result<()> {
+    const MAX_IN_FLIGHT_FRAMES: u8 = 2;
+
+    let policy_path = default_policy_path();
+    let peer_fp_hex = ch.peer.fingerprint_hex();
+    let decision = match build_host_decision(
+        &descriptors,
+        allow_input,
+        &toggles,
+        SessionMode::PersonalUnattended,
+        scene,
+        &host_fp_hex,
+        &peer_fp_hex,
+    ) {
+        Ok(d) => d,
+        Err(err) => {
+            let _ = send_msg(
+                &mut ch,
+                &SessionMessage::RevokeNotice {
+                    reason: err.to_string(),
+                },
+            )
+            .await;
+            backend.close().await;
+            return Err(err);
+        }
+    };
+
+    let can_input = decision.allowed.contains(&Capability::Input);
+    let mut active_idx = 0usize;
+    let mut active_upload: Option<IncomingFileTransfer> = None;
+    let mut next_pull_id = 1u64;
+    let mut host_clip_tracker = ClipboardSyncTracker::default();
+    let can_clip_read = decision.allowed.contains(&Capability::ClipboardRead);
+    if can_clip_read {
+        if let Ok(Ok(initial)) = tokio::task::spawn_blocking(read_system_clipboard_blocking).await {
+            host_clip_tracker.record_remote(&initial);
+        }
+    }
+    let mut last_clip_poll = Instant::now();
+
+    send_msg(
+        &mut ch,
+        &SessionMessage::HostReady {
+            streams: descriptors.clone(),
+            active_stream_index: active_idx as u32,
+            can_input,
+        },
+    )
+    .await?;
+
+    let mut host_guard = HostSessionGuard::enter(
+        toggles.privacy_mode_on_connect,
+        toggles.privacy_style.clone(),
+        toggles.mute_audio_on_connect,
+        toggles.lock_on_disconnect,
+        event_tx,
+    );
+    let mut exact_encoder = ExactTileEncoder::new();
+    #[cfg(feature = "h264")]
+    let mut h264_encoder = H264Encoder::default();
+    let mut media_mode = MediaMode::Auto;
+    let mut last_was_motion = false;
+    let mut last_motion_at: Option<Instant> = None;
+    let mut last_motion_frame: Option<ciri_platform::capture::LiveFrame> = None;
+    let mut force_settle = false;
+    let mut epoch: u64 = 1;
+    let mut seq: u64 = 0;
+    let mut in_flight_frames: u8 = 0;
+    let mut force_send_last_good = false;
+
+    let mut tick = tokio::time::interval(Duration::from_millis(16));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_policy_check = Instant::now();
+    let wait = Duration::from_secs(15);
+
+    loop {
+        tokio::select! {
+            biased;
+            msg_res = recv_msg(&mut ch, wait) => {
+                match msg_res {
+                    Ok(SessionMessage::AckFrame { epoch: ack_ep, seq: ack_seq }) => {
+                        exact_encoder.ack_seq(ack_ep, ack_seq);
+                        in_flight_frames = in_flight_frames.saturating_sub(1);
+                        frame_notify.notify_one();
+                    }
+                    Ok(SessionMessage::NeedFull) => {
+                        exact_encoder.reset_baseline();
+                        #[cfg(feature = "h264")]
+                        h264_encoder.reset();
+                        last_was_motion = false;
+                        last_motion_at = None;
+                        last_motion_frame = None;
+                        force_settle = true;
+                        epoch += 1;
+                        in_flight_frames = 0;
+                        force_send_last_good = true;
+                        frame_notify.notify_one();
+                    }
+                    Ok(SessionMessage::SetMediaMode { mode }) => {
+                        media_mode = mode;
+                        in_flight_frames = 0;
+                        force_send_last_good = true;
+                        match mode {
+                            MediaMode::Exact => {
+                                exact_encoder.reset_baseline();
+                                last_was_motion = false;
+                                last_motion_at = None;
+                                last_motion_frame = None;
+                                force_settle = false;
+                                epoch += 1;
+                            }
+                            MediaMode::Motion => {
+                                #[cfg(feature = "h264")]
+                                h264_encoder.request_keyframe();
+                                force_settle = false;
+                            }
+                            MediaMode::Auto => {
+                                #[cfg(feature = "h264")]
+                                h264_encoder.request_keyframe();
+                                last_was_motion = true;
+                                last_motion_at = Some(Instant::now());
+                                force_settle = false;
+                            }
+                        }
+                        frame_notify.notify_one();
+                    }
+                    Ok(SessionMessage::SetMaxEdge { max_edge }) => {
+                        #[cfg(feature = "h264")]
+                        h264_encoder.set_max_edge(max_edge);
+                        #[cfg(not(feature = "h264"))]
+                        let _ = max_edge;
+                        if media_mode != MediaMode::Exact {
+                            last_was_motion = true;
+                            last_motion_at = Some(Instant::now());
+                        }
+                        in_flight_frames = 0;
+                        force_send_last_good = true;
+                        frame_notify.notify_one();
+                    }
+                    Ok(SessionMessage::RequestStream { stream_index }) => {
+                        let next = stream_index as usize;
+                        if next < descriptors.len() {
+                            if next != active_idx {
+                                active_idx = next;
+                                backend.set_active(active_idx);
+                            }
+                            exact_encoder.reset_baseline();
+                            #[cfg(feature = "h264")]
+                            h264_encoder.reset();
+                            last_was_motion = false;
+                            last_motion_at = None;
+                            last_motion_frame = None;
+                            force_settle = false;
+                            epoch += 1;
+                            in_flight_frames = 0;
+                            force_send_last_good = true;
+                            frame_notify.notify_one();
+                        }
+                    }
+                    Ok(SessionMessage::PointerAbs { stream_node_id, x, y }) if can_input => {
+                        backend.move_pointer_absolute(stream_node_id, x, y).await;
+                    }
+                    Ok(SessionMessage::PointerButton { button, down }) if can_input => {
+                        backend.pointer_button(button, down).await;
+                    }
+                    Ok(SessionMessage::PointerAxis { dx, dy }) if can_input => {
+                        backend.pointer_axis(dx, dy).await;
+                    }
+                    Ok(SessionMessage::KeySym { keysym, down }) if can_input => {
+                        backend.keyboard_keysym(keysym, down).await;
+                    }
+                    Ok(SessionMessage::ReleaseAllInput) if can_input => {
+                        backend.release_all().await;
+                    }
+                    Ok(
+                        msg @ (SessionMessage::ClipboardText { .. }
+                        | SessionMessage::ClipboardPullReq
+                        | SessionMessage::FileListReq { .. }
+                        | SessionMessage::FileSendBegin { .. }
+                        | SessionMessage::FileChunk { .. }
+                        | SessionMessage::FilePullReq { .. }),
+                    ) => {
+                        handle_host_aux_message(
+                            msg,
+                            &mut ch,
+                            &decision,
+                            &mut active_upload,
+                            &mut next_pull_id,
+                            &mut host_clip_tracker,
+                        )
+                        .await?;
+                    }
+                    Ok(SessionMessage::HostAction { action }) => {
+                        let (ok, message) = match action {
+                            HostActionKind::LockScreen => {
+                                if !toggles.allow_remote_unlock {
+                                    (false, "被控端未开启远程锁屏/解锁权限".into())
+                                } else {
+                                    match tokio::task::spawn_blocking(lock_host_screen).await {
+                                        Ok(Ok(m)) => (true, m),
+                                        Ok(Err(e)) => (false, e),
+                                        Err(e) => (false, format!("执行失败: {e}")),
+                                    }
+                                }
+                            }
+                            HostActionKind::UnlockScreen => {
+                                if !toggles.allow_remote_unlock {
+                                    (false, "被控端未开启远程锁屏/解锁权限".into())
+                                } else {
+                                    match tokio::task::spawn_blocking(unlock_host_screen).await {
+                                        Ok(Ok(m)) => (true, m),
+                                        Ok(Err(e)) => (false, e),
+                                        Err(e) => (false, format!("执行失败: {e}")),
+                                    }
+                                }
+                            }
+                            HostActionKind::SetPrivacyMode(enabled) => {
+                                match host_guard.set_privacy(enabled) {
+                                    Ok(m) => (true, m),
+                                    Err(e) => (false, e),
+                                }
+                            }
+                        };
+                        let _ = send_msg(&mut ch, &SessionMessage::HostActionResult { ok, message }).await;
+                    }
+                    Ok(_) => {}
+                    Err(err) if matches!(err.downcast_ref::<SecureError>(), Some(SecureError::Timeout)) => {
+                        continue;
+                    }
+                    Err(_) => break,
+                }
+            }
+            _ = async {
+                tokio::select! {
+                    _ = frame_notify.notified() => {}
+                    _ = tick.tick() => {}
+                }
+            } => {
+                if last_policy_check.elapsed() >= Duration::from_millis(250) {
+                    last_policy_check = Instant::now();
+                    let latest_store = load_or_init_policy(&policy_path)?;
+                    if !latest_store.is_decision_still_valid(&decision, now_epoch_ms()) {
+                        let reason = if latest_store.global_paused {
+                            "host policy paused"
+                        } else {
+                            "grant revoked"
+                        };
+                        let _ = send_msg(
+                            &mut ch,
+                            &SessionMessage::RevokeNotice { reason: reason.into() },
+                        )
+                        .await;
+                        break;
+                    }
+                }
+                if can_clip_read && last_clip_poll.elapsed() >= Duration::from_millis(1000) {
+                    last_clip_poll = Instant::now();
+                    if let Ok(Ok(text)) =
+                        tokio::task::spawn_blocking(read_system_clipboard_blocking).await
+                    {
+                        if host_clip_tracker.observe_local(&text) {
+                            let _ =
+                                send_msg(&mut ch, &SessionMessage::ClipboardText { text }).await;
+                        }
+                    }
+                }
+                if in_flight_frames >= MAX_IN_FLIGHT_FRAMES {
+                    continue;
+                }
+                let desc = &descriptors[active_idx];
+                let mut settle_now = false;
+                let captured = if let Some(f) = backend.try_take_latest(active_idx)? {
+                    force_send_last_good = false;
+                    f
+                } else if force_send_last_good {
+                    let Some(f) = backend.last_good(active_idx)? else {
+                        continue;
+                    };
+                    force_send_last_good = false;
+                    f
+                } else if last_was_motion
+                    && in_flight_frames == 0
+                    && (force_settle
+                        || (media_mode == MediaMode::Auto
+                            && last_motion_at
+                                .is_some_and(|t| t.elapsed() >= Duration::from_millis(1200))))
+                {
+                    let Some(f) = last_motion_frame.take() else {
+                        last_was_motion = false;
+                        force_settle = false;
+                        continue;
+                    };
+                    settle_now = true;
+                    force_settle = false;
+                    f
+                } else {
+                    continue;
+                };
+
+                #[cfg(feature = "h264")]
+                let send_h264 = if settle_now || media_mode == MediaMode::Exact {
+                    false
+                } else if media_mode == MediaMode::Motion || last_was_motion {
+                    // While actively receiving new motion frames, stay in low-latency H.264
+                    // without scanning 25MB exact tiles on every frame; settle only after 1.2s
+                    // of true stillness.
+                    true
+                } else {
+                    match exact_encoder.count_dirty_tiles_capped(
+                        epoch,
+                        &desc.mapping_id,
+                        captured.width,
+                        captured.height,
+                        &captured.rgb24,
+                        MOTION_DIRTY_TILE_THRESHOLD,
+                    ) {
+                        None => true,
+                        Some(0) => continue,
+                        Some(n) if n >= MOTION_DIRTY_TILE_THRESHOLD => true,
+                        Some(_) => false,
+                    }
+                };
+                #[cfg(not(feature = "h264"))]
+                let send_h264 = false;
+
+                seq += 1;
+                #[cfg(feature = "h264")]
+                if send_h264 {
+                    if !last_was_motion {
+                        h264_encoder.request_keyframe();
+                    }
+                    let hf = h264_encoder.encode(
+                        &captured.rgb24,
+                        captured.width,
+                        captured.height,
+                        true,
+                    )?;
+                    let msg = SessionMessage::H264Frame {
+                        epoch,
+                        seq,
+                        captured_at_ms: captured.captured_at_ms,
+                        display_id: desc.mapping_id.clone(),
+                        orig_width: captured.width,
+                        orig_height: captured.height,
+                        coded_width: hf.width,
+                        coded_height: hf.height,
+                        is_keyframe: hf.is_keyframe,
+                        annex_b: hf.annex_b,
+                    };
+                    if send_msg(&mut ch, &msg).await.is_err() {
+                        break;
+                    }
+                    last_was_motion = true;
+                    last_motion_at = Some(Instant::now());
+                    last_motion_frame = Some(captured);
+                    in_flight_frames = in_flight_frames.saturating_add(1);
+                    continue;
+                }
+                #[cfg(not(feature = "h264"))]
+                let _ = send_h264;
+
+                if settle_now {
+                    exact_encoder.reset_baseline();
+                    epoch += 1;
+                }
+                let frame = ExactFrame {
+                    epoch,
+                    seq,
+                    display_id: desc.mapping_id.clone(),
+                    width: captured.width,
+                    height: captured.height,
+                    rgb24: captured.rgb24.as_ref().clone(),
+                };
+                let packets = exact_encoder.encode(&frame)?;
+                let mut encoded_records = Vec::with_capacity(packets.len());
+                for pkt in packets {
+                    encoded_records.push(SessionMessage::Exact(pkt).encode()?);
+                }
+                if ch.send_batch(&encoded_records).await.is_err() {
+                    break;
+                }
+                last_was_motion = false;
+                last_motion_at = None;
+                last_motion_frame = None;
+                in_flight_frames = in_flight_frames.saturating_add(1);
+            }
+        }
+    }
+
+    if let Some(inc) = active_upload {
+        inc.cleanup();
+    }
+    backend.close().await;
+    Ok(())
+}
+

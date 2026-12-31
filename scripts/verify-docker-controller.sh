@@ -3,10 +3,20 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${BIN:-$ROOT/target/release/zireael-cli}"
-HBBS="${HBBS:-172.16.103.126:21116}"
-RELAY="${RELAY:-172.16.103.126:21117}"
+DEFAULT_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')"
+DEFAULT_IP="${DEFAULT_IP:-127.0.0.1}"
+HBBS="${HBBS:-${DEFAULT_IP}:21116}"
+RELAY="${RELAY:-${DEFAULT_IP}:21117}"
 RELAY_KEY="${RELAY_KEY:-RCAk3+nz556ZC+k8rnX1wopRsCnthla7uoThkoWbHzY=}"
-IMAGE="${IMAGE:-python:3.12-slim}"
+if [[ -z "${IMAGE:-}" ]]; then
+  for cand in python:3.12-slim redis:latest rust:1.95-alpine; do
+    if docker image inspect "$cand" >/dev/null 2>&1; then
+      IMAGE="$cand"
+      break
+    fi
+  done
+  IMAGE="${IMAGE:-python:3.12-slim}"
+fi
 
 if [[ ! -x "$BIN" ]]; then
   echo "missing executable: $BIN" >&2
@@ -38,6 +48,7 @@ docker_zr() {
     -v "$BIN:/usr/local/bin/zireael-cli:ro" \
     -v "$TMPD/ctrl-state:/state" \
     -v "$TMPD/profile.json:/tmp/profile.json:ro" \
+    -v /lib64/libstdc++.so.6:/opt/host-lib/libstdc++.so.6:ro \
     -v /lib64/libpipewire-0.3.so.0:/opt/host-lib/libpipewire-0.3.so.0:ro \
     -v /lib64/libgcc_s.so.1:/opt/host-lib/libgcc_s.so.1:ro \
     -v /lib64/libm.so.6:/opt/host-lib/libm.so.6:ro \
@@ -138,6 +149,7 @@ cmd = [
     "docker", "run", "--rm", "-i", "--user", uid_gid, "--hostname", "zr-docker-ctrl",
     "-v", f"{bin_p}:/usr/local/bin/zireael-cli:ro",
     "-v", f"{tmpd}/ctrl-state:/state",
+    "-v", "/lib64/libstdc++.so.6:/opt/host-lib/libstdc++.so.6:ro",
     "-v", "/lib64/libpipewire-0.3.so.0:/opt/host-lib/libpipewire-0.3.so.0:ro",
     "-v", "/lib64/libgcc_s.so.1:/opt/host-lib/libgcc_s.so.1:ro",
     "-v", "/lib64/libm.so.6:/opt/host-lib/libm.so.6:ro",
@@ -161,7 +173,7 @@ def read_exact(n):
         buf += c
     return buf
 events, frames = [], []
-node_id, switched, stopped = None, False, False
+node_id, target_stream, switched, stopped = None, 0, False, False
 while True:
     hdr = read_exact(5)
     if hdr is None:
@@ -176,13 +188,15 @@ while True:
         events.append(obj)
         if obj.get("kind") == "host_ready":
             node_id = obj["streams"][0]["node_id"]
+            target_stream = 1 if len(obj["streams"]) > 1 else 0
         elif obj.get("kind") == "frame_stats":
             if not switched:
                 switched = True
-                p.stdin.write((json.dumps({"cmd": "pointer_abs", "node_id": node_id, "x": 1920.0, "y": 1080.0}) + "\n").encode())
-                p.stdin.write((json.dumps({"cmd": "switch_stream", "index": 1}) + "\n").encode())
+                p.stdin.write((json.dumps({"cmd": "pointer_abs", "node_id": node_id, "x": 640.0, "y": 400.0}) + "\n").encode())
+                if target_stream != 0:
+                    p.stdin.write((json.dumps({"cmd": "switch_stream", "index": target_stream}) + "\n").encode())
                 p.stdin.flush()
-            elif any(f[1] == 1 for f in frames) and not stopped:
+            elif ((target_stream != 0 and any(f[1] == target_stream for f in frames)) or (target_stream == 0 and len(frames) >= 2)) and not stopped:
                 stopped = True
                 p.stdin.write((json.dumps({"cmd": "stop"}) + "\n").encode())
                 p.stdin.flush()
@@ -199,7 +213,7 @@ print("docker_viewer_rc:", rc, "events:", [e.get("kind") for e in events], "fram
 for e in events:
     if e.get("kind") == "frame_stats":
         print(f'  viewer_stats seq={e["seq"]} {e["display"]} stream={e["stream_index"]} {e["width"]}x{e["height"]} full={e["is_full"]} tiles={e["tiles"]} wire={e["wire_bytes"]}B pipe={e.get("pipe_bytes", 0)}B ms={e["ms"]}')
-assert rc == 0 and any(f[1] == 1 for f in frames)
+assert rc == 0 and len(frames) >= 2 and any(f[1] == target_stream for f in frames)
 PY
 wait "$HOST_PID"
 VW_H_RC=$?
@@ -231,6 +245,7 @@ cmd = [
     "docker", "run", "--rm", "-i", "--user", uid_gid, "--hostname", "zr-docker-ctrl",
     "-v", f"{bin_p}:/usr/local/bin/zireael-cli:ro",
     "-v", f"{tmpd}/ctrl-state:/state",
+    "-v", "/lib64/libstdc++.so.6:/opt/host-lib/libstdc++.so.6:ro",
     "-v", "/lib64/libpipewire-0.3.so.0:/opt/host-lib/libpipewire-0.3.so.0:ro",
     "-v", "/lib64/libgcc_s.so.1:/opt/host-lib/libgcc_s.so.1:ro",
     "-v", "/lib64/libm.so.6:/opt/host-lib/libm.so.6:ro",

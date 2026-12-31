@@ -330,6 +330,79 @@ impl ZireaelApp {
             .child(Divider::new())
             .child(remote_list);
 
+        let progress_banner = self.file_transfer_progress.as_ref().map(|p| {
+            let pct = if p.total_bytes == 0 {
+                100.0f32
+            } else {
+                ((p.transferred_bytes as f64 / p.total_bytes as f64) * 100.0).clamp(0.0, 100.0) as f32
+            };
+            let dir_label = if p.is_upload { "正在上传" } else { "正在下载" };
+            let speed_str = format!("{}/s", format_size(p.bytes_per_sec, false));
+            let detail = format!(
+                "{} / {} · {:.0}% · {}",
+                format_size(p.transferred_bytes, false),
+                format_size(p.total_bytes, false),
+                pct,
+                speed_str
+            );
+            bento_card(&theme)
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.primary.base)
+                                        .child(format!("{dir_label} {}", p.file_name)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.neutral.text_3)
+                                        .child(detail),
+                                ),
+                        )
+                        .child(zr_button(
+                            "ft-cancel-transfer",
+                            &theme,
+                            BtnKind::DangerSoft,
+                            BtnSize::Compact,
+                            Some(IconName::X),
+                            "取消",
+                            cx.listener(|this, _ev, _w, cx| {
+                                if let Some(s) = &this.file_session {
+                                    s.cancel_file_transfer();
+                                }
+                                this.file_transfer_progress = None;
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(6.0))
+                        .rounded(px(3.0))
+                        .bg(theme.neutral.hover)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(pct / 100.0))
+                                .bg(theme.primary.base),
+                        ),
+                )
+        });
+
         div()
             .flex()
             .flex_col()
@@ -341,6 +414,7 @@ impl ZireaelApp {
                 "端到端加密文件通道，独立于远程桌面会话",
                 Some(header_actions.into_any_element()),
             ))
+            .when_some(progress_banner, |el, banner| el.child(banner))
             .child(
                 div()
                     .flex()

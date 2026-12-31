@@ -123,6 +123,15 @@ impl QualityPreset {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct FileTransferProgressState {
+    pub file_name: String,
+    pub is_upload: bool,
+    pub transferred_bytes: u64,
+    pub total_bytes: u64,
+    pub bytes_per_sec: u64,
+}
+
 enum ScreenMode {
     Shell,
     Viewer,
@@ -204,6 +213,7 @@ pub struct ZireaelApp {
     pub(super) local_files: Vec<FileEntryMeta>,
     pub(super) remote_rel_path: String,
     pub(super) remote_files: Vec<FileEntryMeta>,
+    pub(super) file_transfer_progress: Option<FileTransferProgressState>,
 
     // Active remote viewer session
     pub(super) session: Option<ActiveSessionHandle>,
@@ -958,6 +968,7 @@ impl ZireaelApp {
             local_files: Vec::new(),
             remote_rel_path: String::new(),
             remote_files: Vec::new(),
+            file_transfer_progress: None,
             session: None,
             last_target: None,
             viewer_disconnected: false,
@@ -2020,7 +2031,8 @@ impl ZireaelApp {
                     }
                     self.show_stage_toast(!ok, message, cx);
                 }
-                SessionNotice::RemoteFileList { .. } => {}
+                SessionNotice::RemoteFileList { .. }
+                | SessionNotice::FileTransferProgress { .. } => {}
                 SessionNotice::Disconnected(reason) => {
                     self.pending_save_profile = None;
                     self.viewer_disconnected = true;
@@ -2071,7 +2083,23 @@ impl ZireaelApp {
                         self.notify_error(format!("读取远端目录失败: {err}"), cx);
                     }
                 }
+                SessionNotice::FileTransferProgress {
+                    file_name,
+                    is_upload,
+                    transferred_bytes,
+                    total_bytes,
+                    bytes_per_sec,
+                } => {
+                    self.file_transfer_progress = Some(FileTransferProgressState {
+                        file_name,
+                        is_upload,
+                        transferred_bytes,
+                        total_bytes,
+                        bytes_per_sec,
+                    });
+                }
                 SessionNotice::FileTransferStatus { ok, message } => {
+                    self.file_transfer_progress = None;
                     if ok {
                         self.notify_success(message, cx);
                         self.refresh_local_files();
@@ -2083,6 +2111,7 @@ impl ZireaelApp {
                     }
                 }
                 SessionNotice::Disconnected(reason) | SessionNotice::Error(reason) => {
+                    self.file_transfer_progress = None;
                     self.pending_save_profile = None;
                     self.notify_error(format!("文件通道断开: {reason}"), cx);
                     self.file_session = None;

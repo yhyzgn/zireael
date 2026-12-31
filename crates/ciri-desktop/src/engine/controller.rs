@@ -1,0 +1,688 @@
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Context, Result};
+#[cfg(feature = "h264")]
+use ciri_media::H264Decoder;
+use ciri_media::{ExactPacket, ExactTileDecoder, MediaMode, SessionMessage};
+use ciri_transport::{handshake_initiator, HbbsClient, RelayConfig, SecureError};
+use gpui::RenderImage;
+use image::{Frame as ImageFrame, ImageBuffer, Rgba};
+use smallvec::SmallVec;
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+
+use crate::diagnostics::{log_error, log_info, log_trace, log_warn};
+use crate::storage::{
+    default_identity_path, load_or_create_identity, now_epoch_ms, parse_fingerprint_hex,
+};
+use crate::transfer::{
+    read_system_clipboard_blocking, send_file_stream_with_progress, ClipboardSyncTracker,
+    IncomingFileTransfer,
+};
+
+use super::{
+    push_frame, push_notice, recv_msg, send_msg, EngineCommand, FrameCodec, PresentedFrame,
+    SessionMailbox, SessionNotice,
+};
+
+fn bgra_to_render_image(width: u32, height: u32, bgra: Vec<u8>) -> Result<Arc<RenderImage>> {
+    let img: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::from_raw(width, height, bgra)
+        .ok_or_else(|| anyhow::anyhow!("invalid BGRA buffer dimensions {width}x{height}"))?;
+    let mut frames: SmallVec<[ImageFrame; 1]> = SmallVec::new();
+    frames.push(ImageFrame::new(img));
+    Ok(Arc::new(RenderImage::new(frames)))
+}
+
+fn rgb24_to_bgra_parallel(rgb24: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let w = width as usize;
+    let h = height as usize;
+    let mut bgra = vec![255u8; w * h * 4];
+    let bands = 4usize.min(h.max(1));
+    let rows_per_band = h.div_ceil(bands);
+    let src_row_bytes = w * 3;
+    let dst_row_bytes = w * 4;
+
+    std::thread::scope(|scope| {
+        let mut dst_rem = bgra.as_mut_slice();
+        let mut row0 = 0usize;
+        while row0 < h {
+            let rows = rows_per_band.min(h - row0);
+            let (dst_band, next) = dst_rem.split_at_mut(rows * dst_row_bytes);
+            dst_rem = next;
+            let src_band = &rgb24[row0 * src_row_bytes..(row0 + rows) * src_row_bytes];
+            scope.spawn(move || {
+                for (src_px, dst_px) in src_band.chunks_exact(3).zip(dst_band.chunks_exact_mut(4)) {
+                    dst_px[0] = src_px[2];
+                    dst_px[1] = src_px[1];
+                    dst_px[2] = src_px[0];
+                    dst_px[3] = 255;
+                }
+            });
+            row0 += rows;
+        }
+    });
+    bgra
+}
+
+
+pub(super) enum ControllerEndpoint {
+    Direct(String),
+    Hbbs {
+        hbbs: String,
+        relay: String,
+        relay_key: String,
+        peer_id: String,
+    },
+}
+
+pub(super) async fn run_controller(
+    endpoint: ControllerEndpoint,
+    peer_fp_hex: String,
+    password: String,
+    file_only: bool,
+    mut cmd_rx: mpsc::UnboundedReceiver<EngineCommand>,
+    file_cancel: Arc<AtomicBool>,
+    mailbox: Arc<Mutex<SessionMailbox>>,
+    wake_tx: async_channel::Sender<()>,
+) -> Result<()> {
+    let ctrl_key = load_or_create_identity(&default_identity_path("controller"))?;
+    let expected_host_fp = if peer_fp_hex.trim().is_empty() {
+        None
+    } else {
+        Some(parse_fingerprint_hex(&peer_fp_hex)?)
+    };
+
+    let stream = match endpoint {
+        ControllerEndpoint::Direct(addr) => {
+            log_info("session", &format!("发起直连 {addr} (file_only={file_only})"));
+            let tcp = TcpStream::connect(&addr)
+                .await
+                .with_context(|| format!("连接直连地址失败 {addr}"))?;
+            let _ = tcp.set_nodelay(true);
+            tcp
+        }
+        ControllerEndpoint::Hbbs {
+            hbbs,
+            relay,
+            relay_key,
+            peer_id,
+        } => {
+            log_info(
+                "session",
+                &format!("发起服务器连接 peer={peer_id} server={hbbs} (file_only={file_only})"),
+            );
+            let client = HbbsClient::new(RelayConfig {
+                rendezvous_addr: hbbs,
+                relay_addr: relay,
+                server_public_key: relay_key,
+                timeout: Duration::from_secs(10),
+            });
+            let (_uuid, tcp) = client.controller_request_relay(&peer_id).await?;
+            tcp
+        }
+    };
+
+    let wait = Duration::from_secs(20);
+    let mut ch =
+        handshake_initiator(stream, &ctrl_key, expected_host_fp.as_ref(), wait).await?;
+    log_trace(
+        "session",
+        &format!(
+            "加密握手完成 peer_fp={}",
+            &ch.peer.fingerprint_hex()[..12]
+        ),
+    );
+    send_msg(
+        &mut ch,
+        &SessionMessage::AuthRequest {
+            password,
+            file_only,
+        },
+    )
+    .await?;
+    let ready = recv_msg(&mut ch, wait).await?;
+    let (streams, active_stream_index, can_input) = match ready {
+        SessionMessage::HostReady {
+            streams,
+            active_stream_index,
+            can_input,
+        } => {
+            log_info(
+                "session",
+                &format!(
+                    "会话就绪 streams={} active={} can_input={}",
+                    streams.len(),
+                    active_stream_index,
+                    can_input
+                ),
+            );
+            (streams, active_stream_index, can_input)
+        }
+        SessionMessage::AuthFailed { reason } => {
+            log_warn("auth", &format!("远端密码认证被拒: {reason}"));
+            bail!("验证失败：{reason}");
+        }
+        SessionMessage::RevokeNotice { reason } => {
+            log_warn("session", &format!("远端拒绝连接: {reason}"));
+            bail!("对方拒绝连接：{reason}");
+        }
+        other => {
+            log_error("session", &format!("握手响应异常: {other:?}"));
+            bail!("握手协议异常: {other:?}");
+        }
+    };
+
+    if !file_only {
+        send_msg(
+            &mut ch,
+            &SessionMessage::SetMediaMode {
+                mode: MediaMode::Auto,
+            },
+        )
+        .await?;
+    }
+
+    push_notice(
+        &mailbox,
+        &wake_tx,
+        SessionNotice::Ready {
+            peer_fp: ch.peer.fingerprint_hex(),
+            streams: streams.clone(),
+            active_stream_index,
+            can_input,
+        },
+    );
+
+    let mut exact_decoder = ExactTileDecoder::new();
+    #[cfg(feature = "h264")]
+    let mut h264_decoder = H264Decoder::new()?;
+    let mut current_stream_idx = active_stream_index;
+    let mut exact_wire_bytes = 0usize;
+    let mut exact_is_full = false;
+    let mut next_transfer_id = 1u64;
+    let mut pending_download_dest: Option<PathBuf> = None;
+    let mut active_download: Option<IncomingFileTransfer> = None;
+    let mut download_started: Option<Instant> = None;
+    let mut download_last_report: Option<Instant> = None;
+    let mut ctrl_clip_tracker = ClipboardSyncTracker::default();
+    if !file_only {
+        if let Ok(Ok(initial)) = tokio::task::spawn_blocking(read_system_clipboard_blocking).await {
+            ctrl_clip_tracker.record_remote(&initial);
+        }
+    }
+    let mut clip_tick = tokio::time::interval(Duration::from_millis(900));
+    clip_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            biased;
+            maybe_cmd = cmd_rx.recv() => {
+                let Some(cmd) = maybe_cmd else {
+                    break;
+                };
+                match cmd {
+                    EngineCommand::Stop => break,
+                    EngineCommand::SwitchStream(idx) => {
+                        current_stream_idx = idx;
+                        exact_wire_bytes = 0;
+                        send_msg(&mut ch, &SessionMessage::RequestStream { stream_index: idx }).await?;
+                    }
+                    EngineCommand::SetMediaMode(mode) => {
+                        send_msg(&mut ch, &SessionMessage::SetMediaMode { mode }).await?;
+                    }
+                    EngineCommand::SetMaxEdge(max_edge) => {
+                        send_msg(&mut ch, &SessionMessage::SetMaxEdge { max_edge }).await?;
+                    }
+                    EngineCommand::RequestRefresh => {
+                        send_msg(&mut ch, &SessionMessage::NeedFull).await?;
+                    }
+                    EngineCommand::PointerAbs { node_id, x, y } if can_input => {
+                        let _ = send_msg(
+                            &mut ch,
+                            &SessionMessage::PointerAbs {
+                                stream_node_id: node_id,
+                                x,
+                                y,
+                            },
+                        )
+                        .await;
+                    }
+                    EngineCommand::PointerButton { button, down } if can_input => {
+                        let _ = send_msg(&mut ch, &SessionMessage::PointerButton { button, down }).await;
+                    }
+                    EngineCommand::PointerAxis { dx, dy } if can_input => {
+                        let _ = send_msg(&mut ch, &SessionMessage::PointerAxis { dx, dy }).await;
+                    }
+                    EngineCommand::KeySym { keysym, down } if can_input => {
+                        let _ = send_msg(&mut ch, &SessionMessage::KeySym { keysym, down }).await;
+                    }
+                    EngineCommand::ReleaseAllInput if can_input => {
+                        let _ = send_msg(&mut ch, &SessionMessage::ReleaseAllInput).await;
+                    }
+                    EngineCommand::PushClipboard(text) => {
+                        ctrl_clip_tracker.record_remote(&text);
+                        let _ = send_msg(&mut ch, &SessionMessage::ClipboardText { text }).await;
+                    }
+                    EngineCommand::PullClipboard => {
+                        let _ = send_msg(&mut ch, &SessionMessage::ClipboardPullReq).await;
+                    }
+                    EngineCommand::HostAction(action) => {
+                        let _ = send_msg(&mut ch, &SessionMessage::HostAction { action }).await;
+                    }
+                    EngineCommand::ListRemoteFiles(rel_path) => {
+                        let _ = send_msg(&mut ch, &SessionMessage::FileListReq { rel_path }).await;
+                    }
+                    EngineCommand::UploadFile {
+                        local_path,
+                        remote_rel_path,
+                    } => {
+                        let tid = next_transfer_id;
+                        next_transfer_id = next_transfer_id.saturating_add(1);
+                        file_cancel.store(false, std::sync::atomic::Ordering::SeqCst);
+                        let fname = local_path
+                            .file_name()
+                            .map_or_else(|| remote_rel_path.clone(), |n| n.to_string_lossy().into_owned());
+                        let prog_mb = mailbox.clone();
+                        let prog_wk = wake_tx.clone();
+                        if let Err(err) = send_file_stream_with_progress(
+                            &mut ch,
+                            tid,
+                            &local_path,
+                            remote_rel_path,
+                            &file_cancel,
+                            |sent, total, bps| {
+                                push_notice(
+                                    &prog_mb,
+                                    &prog_wk,
+                                    SessionNotice::FileTransferProgress {
+                                        file_name: fname.clone(),
+                                        is_upload: true,
+                                        transferred_bytes: sent,
+                                        total_bytes: total,
+                                        bytes_per_sec: bps,
+                                    },
+                                );
+                            },
+                        )
+                        .await
+                        {
+                            push_notice(
+                                &mailbox,
+                                &wake_tx,
+                                SessionNotice::FileTransferStatus {
+                                    ok: false,
+                                    message: format!("上传中断: {err}"),
+                                },
+                            );
+                        }
+                    }
+                    EngineCommand::DownloadFile {
+                        remote_rel_path,
+                        local_dest,
+                    } => {
+                        file_cancel.store(false, std::sync::atomic::Ordering::SeqCst);
+                        pending_download_dest = Some(local_dest);
+                        let _ = send_msg(
+                            &mut ch,
+                            &SessionMessage::FilePullReq {
+                                rel_path: remote_rel_path,
+                            },
+                        )
+                        .await;
+                    }
+                    EngineCommand::CancelFileTransfer => {
+                        file_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                        if let Some(inc) = active_download.take() {
+                            inc.cleanup();
+                            download_started = None;
+                            download_last_report = None;
+                            push_notice(
+                                &mailbox,
+                                &wake_tx,
+                                SessionNotice::FileTransferStatus {
+                                    ok: false,
+                                    message: "下载已取消".into(),
+                                },
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            msg_res = recv_msg(&mut ch, wait) => {
+                let msg = match msg_res {
+                    Ok(m) => m,
+                    Err(err) if matches!(err.downcast_ref::<SecureError>(), Some(SecureError::Timeout)) => {
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                };
+                match msg {
+                    SessionMessage::H264Frame {
+                        epoch,
+                        seq,
+                        captured_at_ms,
+                        display_id,
+                        orig_width,
+                        orig_height,
+                        coded_width,
+                        coded_height,
+                        annex_b,
+                        ..
+                    } if !file_only => {
+                        if let Some(s) = streams.iter().find(|s| s.mapping_id == display_id) {
+                            current_stream_idx = s.index;
+                        }
+                        #[cfg(feature = "h264")]
+                        {
+                            // Acknowledge immediately so the host can capture & encode frame N+1
+                            // in parallel while we decode and upload frame N.
+                            send_msg(&mut ch, &SessionMessage::AckFrame { epoch, seq }).await?;
+                            let wire_bytes = annex_b.len();
+                            let t_dec = Instant::now();
+                            if let Some(decoded) = h264_decoder.decode_bgra(&annex_b)? {
+                                let image = bgra_to_render_image(
+                                    decoded.width,
+                                    decoded.height,
+                                    decoded.bgra,
+                                )?;
+                                let decode_ms = t_dec.elapsed().as_millis() as u32;
+                                push_frame(
+                                    &mailbox,
+                                    &wake_tx,
+                                    PresentedFrame {
+                                        image,
+                                        codec: FrameCodec::H264,
+                                        stream_index: current_stream_idx,
+                                        orig_width,
+                                        orig_height,
+                                        coded_width,
+                                        coded_height,
+                                        wire_bytes,
+                                        captured_at_ms: Some(captured_at_ms),
+                                        decoded_at_ms: now_epoch_ms(),
+                                        decode_ms,
+                                    },
+                                );
+                            }
+                        }
+                        #[cfg(not(feature = "h264"))]
+                        {
+                            let _ = (captured_at_ms, orig_width, orig_height, coded_width, coded_height, annex_b);
+                            send_msg(&mut ch, &SessionMessage::AckFrame { epoch, seq }).await?;
+                            let _ = send_msg(
+                                &mut ch,
+                                &SessionMessage::SetMediaMode {
+                                    mode: MediaMode::Exact,
+                                },
+                            )
+                            .await;
+                        }
+                    }
+                    SessionMessage::Exact(pkt) if !file_only => {
+                        match &pkt {
+                            ExactPacket::Begin(b) => {
+                                exact_wire_bytes = 0;
+                                exact_is_full = b.base_seq.is_none();
+                            }
+                            ExactPacket::Tile(t) => {
+                                exact_wire_bytes += t.bytes.len();
+                            }
+                            ExactPacket::End(_) => {}
+                        }
+                        let t_dec = Instant::now();
+                        let meta = exact_decoder.apply(pkt)?.map(|frame| {
+                            (
+                                frame.epoch,
+                                frame.seq,
+                                frame.width,
+                                frame.height,
+                                frame.display_id.clone(),
+                            )
+                        });
+                        if let Some((epoch, seq, width, height, display_id)) = meta {
+                            if !exact_is_full
+                                && exact_wire_bytes == 0
+                                && exact_decoder.last_dirty_rects().is_empty()
+                            {
+                                send_msg(&mut ch, &SessionMessage::AckFrame { epoch, seq }).await?;
+                                continue;
+                            }
+                            if let Some(s) = streams.iter().find(|s| s.mapping_id == display_id) {
+                                current_stream_idx = s.index;
+                            }
+                            if let Some(front) = exact_decoder.front() {
+                                send_msg(&mut ch, &SessionMessage::AckFrame { epoch, seq }).await?;
+                                let bgra = rgb24_to_bgra_parallel(&front.rgb24, width, height);
+                                let image = bgra_to_render_image(width, height, bgra)?;
+                                let decode_ms = t_dec.elapsed().as_millis() as u32;
+                                push_frame(
+                                    &mailbox,
+                                    &wake_tx,
+                                    PresentedFrame {
+                                        image,
+                                        codec: FrameCodec::Exact,
+                                        stream_index: current_stream_idx,
+                                        orig_width: width,
+                                        orig_height: height,
+                                        coded_width: width,
+                                        coded_height: height,
+                                        wire_bytes: exact_wire_bytes,
+                                        captured_at_ms: None,
+                                        decoded_at_ms: now_epoch_ms(),
+                                        decode_ms,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    SessionMessage::ClipboardText { text } => {
+                        ctrl_clip_tracker.record_remote(&text);
+                        push_notice(&mailbox, &wake_tx, SessionNotice::RemoteClipboard(text));
+                    }
+                    SessionMessage::FileListResp {
+                        rel_path,
+                        entries,
+                        error,
+                    } => {
+                        push_notice(
+                            &mailbox,
+                            &wake_tx,
+                            SessionNotice::RemoteFileList {
+                                rel_path,
+                                entries,
+                                error,
+                            },
+                        );
+                    }
+                    SessionMessage::FileSendBegin {
+                        transfer_id,
+                        rel_path,
+                        total_bytes,
+                        sha256,
+                    } => {
+                        if let Some(old) = active_download.take() {
+                            old.cleanup();
+                        }
+                        let dest = pending_download_dest.take().unwrap_or_else(|| {
+                            let file_name = std::path::Path::new(&rel_path)
+                                .file_name()
+                                .map_or_else(|| "download.bin".into(), |n| n.to_os_string());
+                            crate::transfer::default_local_transfer_dir().join(file_name)
+                        });
+                        match IncomingFileTransfer::begin_local_download(
+                            transfer_id,
+                            dest.clone(),
+                            total_bytes,
+                            sha256,
+                        ) {
+                            Ok(inc) => {
+                                if total_bytes == 0 {
+                                    match inc.finalize_empty() {
+                                        Ok(()) => push_notice(
+                                            &mailbox,
+                                            &wake_tx,
+                                            SessionNotice::FileTransferStatus {
+                                                ok: true,
+                                                message: format!("已下载到 {} (SHA-256 校验通过)", dest.display()),
+                                            },
+                                        ),
+                                        Err(err) => push_notice(
+                                            &mailbox,
+                                            &wake_tx,
+                                            SessionNotice::FileTransferStatus {
+                                                ok: false,
+                                                message: format!("下载校验失败: {err}"),
+                                            },
+                                        ),
+                                    }
+                                } else {
+                                    let now = Instant::now();
+                                    download_started = Some(now);
+                                    download_last_report = Some(now);
+                                    let fname = dest
+                                        .file_name()
+                                        .map_or_else(|| rel_path.clone(), |n| n.to_string_lossy().into_owned());
+                                    push_notice(
+                                        &mailbox,
+                                        &wake_tx,
+                                        SessionNotice::FileTransferProgress {
+                                            file_name: fname,
+                                            is_upload: false,
+                                            transferred_bytes: 0,
+                                            total_bytes,
+                                            bytes_per_sec: 0,
+                                        },
+                                    );
+                                    active_download = Some(inc);
+                                }
+                            }
+                            Err(err) => {
+                                push_notice(
+                                    &mailbox,
+                                    &wake_tx,
+                                    SessionNotice::FileTransferStatus {
+                                        ok: false,
+                                        message: format!("创建本地文件失败: {err}"),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    SessionMessage::FileChunk {
+                        transfer_id,
+                        offset,
+                        data,
+                    } => {
+                        if let Some(mut inc) = active_download.take() {
+                            if inc.transfer_id != transfer_id {
+                                inc.cleanup();
+                                continue;
+                            }
+                            if file_cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                                inc.cleanup();
+                                download_started = None;
+                                download_last_report = None;
+                                continue;
+                            }
+                            match inc.push_chunk(offset, &data) {
+                                Ok(true) => {
+                                    download_started = None;
+                                    download_last_report = None;
+                                    push_notice(
+                                        &mailbox,
+                                        &wake_tx,
+                                        SessionNotice::FileTransferStatus {
+                                            ok: true,
+                                            message: format!(
+                                                "下载完成: {} ({} B · SHA-256 校验通过)",
+                                                inc.target_path.display(),
+                                                inc.total_bytes
+                                            ),
+                                        },
+                                    );
+                                }
+                                Ok(false) => {
+                                    let should_report = download_last_report
+                                        .is_none_or(|t| t.elapsed() >= Duration::from_millis(120));
+                                    if should_report {
+                                        let elapsed = download_started
+                                            .map_or(0.001, |s| s.elapsed().as_secs_f64().max(0.001));
+                                        let bps = (inc.received_bytes as f64 / elapsed) as u64;
+                                        let fname = inc
+                                            .target_path
+                                            .file_name()
+                                            .map_or_else(|| "download".into(), |n| n.to_string_lossy().into_owned());
+                                        push_notice(
+                                            &mailbox,
+                                            &wake_tx,
+                                            SessionNotice::FileTransferProgress {
+                                                file_name: fname,
+                                                is_upload: false,
+                                                transferred_bytes: inc.received_bytes,
+                                                total_bytes: inc.total_bytes,
+                                                bytes_per_sec: bps,
+                                            },
+                                        );
+                                        download_last_report = Some(Instant::now());
+                                    }
+                                    active_download = Some(inc);
+                                }
+                                Err(err) => {
+                                    inc.cleanup();
+                                    download_started = None;
+                                    download_last_report = None;
+                                    push_notice(
+                                        &mailbox,
+                                        &wake_tx,
+                                        SessionNotice::FileTransferStatus {
+                                            ok: false,
+                                            message: format!("下载失败: {err}"),
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    SessionMessage::FileTransferAck { ok, detail, .. } => {
+                        push_notice(
+                            &mailbox,
+                            &wake_tx,
+                            SessionNotice::FileTransferStatus {
+                                ok,
+                                message: detail,
+                            },
+                        );
+                    }
+                    SessionMessage::HostActionResult { ok, message } => {
+                        push_notice(
+                            &mailbox,
+                            &wake_tx,
+                            SessionNotice::HostActionResult { ok, message },
+                        );
+                    }
+                    SessionMessage::RevokeNotice { reason } => {
+                        bail!("会话已被被控端撤销: {reason}");
+                    }
+                    _ => {}
+                }
+            }
+            _ = clip_tick.tick(), if !file_only => {
+                if let Ok(Ok(text)) = tokio::task::spawn_blocking(read_system_clipboard_blocking).await {
+                    if ctrl_clip_tracker.observe_local(&text) {
+                        let _ = send_msg(&mut ch, &SessionMessage::ClipboardText { text }).await;
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(inc) = active_download {
+        inc.cleanup();
+    }
+    Ok(())
+}
+

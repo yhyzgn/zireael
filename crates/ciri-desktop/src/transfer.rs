@@ -2,6 +2,8 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use ciri_access::{authorized_receive_root, authorized_send_root, resolve_whitelisted_path, AccessDecision};
@@ -357,6 +359,43 @@ impl IncomingFileTransfer {
     }
 }
 
+/// Loop-proof clipboard change detector using SHA-256 digests so raw clipboard
+/// text is never retained in memory and remote-applied text is never echoed back.
+#[derive(Default)]
+pub struct ClipboardSyncTracker {
+    last_hash: Option<[u8; 32]>,
+}
+
+const MAX_AUTO_CLIPBOARD_BYTES: usize = 512 * 1024;
+
+impl ClipboardSyncTracker {
+    fn digest(text: &str) -> [u8; 32] {
+        let mut hasher = Sha256::new();
+        hasher.update(text.as_bytes());
+        hasher.finalize().into()
+    }
+
+    /// Returns `true` if `text` is a new local clipboard change that should be synced to peer.
+    pub fn observe_local(&mut self, text: &str) -> bool {
+        if text.is_empty() || text.len() > MAX_AUTO_CLIPBOARD_BYTES {
+            return false;
+        }
+        let hash = Self::digest(text);
+        if self.last_hash == Some(hash) {
+            return false;
+        }
+        self.last_hash = Some(hash);
+        true
+    }
+
+    /// Records text just received from the remote peer so the next local poll will not echo it back.
+    pub fn record_remote(&mut self, text: &str) {
+        if !text.is_empty() && text.len() <= MAX_AUTO_CLIPBOARD_BYTES {
+            self.last_hash = Some(Self::digest(text));
+        }
+    }
+}
+
 pub fn sha256_file(path: &Path) -> Result<(u64, [u8; 32])> {
     let mut file = File::open(path).with_context(|| format!("open {}", path.display()))?;
     let mut hasher = Sha256::new();
@@ -379,7 +418,33 @@ pub async fn send_file_stream(
     local_path: &Path,
     remote_rel_path: String,
 ) -> Result<u64> {
+    let never_cancel = AtomicBool::new(false);
+    send_file_stream_with_progress(
+        ch,
+        transfer_id,
+        local_path,
+        remote_rel_path,
+        &never_cancel,
+        |_, _, _| {},
+    )
+    .await
+}
+
+pub async fn send_file_stream_with_progress<F>(
+    ch: &mut SecureChannel<TcpStream>,
+    transfer_id: u64,
+    local_path: &Path,
+    remote_rel_path: String,
+    cancel_flag: &AtomicBool,
+    mut on_progress: F,
+) -> Result<u64>
+where
+    F: FnMut(u64, u64, u64),
+{
     let (total_bytes, sha256) = sha256_file(local_path)?;
+    if cancel_flag.load(Ordering::Relaxed) {
+        bail!("传输已取消");
+    }
     let begin = SessionMessage::FileSendBegin {
         transfer_id,
         rel_path: remote_rel_path,
@@ -388,10 +453,17 @@ pub async fn send_file_stream(
     };
     ch.send(&begin.encode()?).await?;
 
+    let started = Instant::now();
+    let mut last_report = started;
+    on_progress(0, total_bytes, 0);
+
     let mut file = File::open(local_path)?;
     let mut buf = vec![0u8; MAX_FILE_CHUNK_BYTES];
     let mut offset = 0u64;
     loop {
+        if cancel_flag.load(Ordering::Relaxed) {
+            bail!("传输已取消");
+        }
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;
@@ -403,6 +475,12 @@ pub async fn send_file_stream(
         };
         ch.send(&chunk.encode()?).await?;
         offset = offset.saturating_add(n as u64);
+        if last_report.elapsed() >= Duration::from_millis(120) || offset == total_bytes {
+            let elapsed_secs = started.elapsed().as_secs_f64().max(0.001);
+            let bps = (offset as f64 / elapsed_secs) as u64;
+            on_progress(offset, total_bytes, bps);
+            last_report = Instant::now();
+        }
     }
     Ok(total_bytes)
 }
@@ -449,6 +527,80 @@ mod tests {
         )
         .is_err());
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clipboard_sync_tracker_deduplicates_and_prevents_remote_echo_loops() {
+        let mut tracker = ClipboardSyncTracker::default();
+        assert!(!tracker.observe_local(""));
+        assert!(tracker.observe_local("hello zireael"));
+        assert!(!tracker.observe_local("hello zireael"));
+        tracker.record_remote("from remote peer");
+        assert!(!tracker.observe_local("from remote peer"));
+        assert!(tracker.observe_local("new local copy"));
+    }
+
+    #[tokio::test]
+    async fn send_file_stream_respects_cancel_flag_and_reports_progress() {
+        use ed25519_dalek::SigningKey;
+        use ciri_transport::{handshake_initiator, handshake_responder};
+        use rand::rngs::OsRng;
+        use tokio::net::TcpListener;
+
+        let root = std::env::temp_dir().join(format!("lf-cancel-{}", rand::random::<u64>()));
+        fs::create_dir_all(&root).unwrap();
+        let src = root.join("payload.bin");
+        fs::write(&src, vec![0xABu8; 128 * 1024]).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let k1 = SigningKey::generate(&mut OsRng);
+        let k2 = SigningKey::generate(&mut OsRng);
+
+        let srv = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ch = handshake_responder(tcp, &k1, None, Duration::from_secs(5))
+                .await
+                .unwrap();
+            while ch.recv(Duration::from_millis(200)).await.is_ok() {}
+        });
+
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let mut ch = handshake_initiator(tcp, &k2, None, Duration::from_secs(5))
+            .await
+            .unwrap();
+
+        let cancelled = AtomicBool::new(true);
+        let err = send_file_stream_with_progress(
+            &mut ch,
+            1,
+            &src,
+            "payload.bin".into(),
+            &cancelled,
+            |_, _, _| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("取消"));
+
+        let active = AtomicBool::new(false);
+        let mut last_sent = 0u64;
+        let total = send_file_stream_with_progress(
+            &mut ch,
+            2,
+            &src,
+            "payload.bin".into(),
+            &active,
+            |sent, _, _| last_sent = sent,
+        )
+        .await
+        .unwrap();
+        assert_eq!(total, 128 * 1024);
+        assert_eq!(last_sent, total);
+
+        drop(ch);
+        let _ = srv.await;
         let _ = fs::remove_dir_all(&root);
     }
 
