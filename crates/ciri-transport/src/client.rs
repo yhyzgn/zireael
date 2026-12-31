@@ -332,6 +332,216 @@ impl HbbsClient {
         Ok((rr.uuid, relay_stream))
     }
 
+    /// Signaling-assisted host accept that optionally advertises an ephemeral direct P2P TCP port
+    /// via `RelayResponse.socket_addr` (zero breaking changes).
+    ///
+    /// When `p2p_direct_port > 0`, the controller attempts a direct P2P connection first.
+    /// This method keeps a short standby relay join and peeks for incoming handshake bytes:
+    /// - If the controller falls back to relay, returns `Ok((uuid, Some(relay_stream)))`.
+    /// - If the controller connects directly via P2P, drops the unused relay socket cleanly and
+    ///   returns `Ok((uuid, None))` so no phantom relay session is ever emitted.
+    pub async fn host_register_and_accept_signaled(
+        &self,
+        host_id: &str,
+        device_uuid: &[u8],
+        host_pk: &[u8],
+        p2p_direct_port: u16,
+        wait_for_peer: Duration,
+    ) -> Result<(String, Option<TcpStream>), RelayError> {
+        let udp = UdpSocket::bind("0.0.0.0:0").await?;
+        udp.connect(&self.config.rendezvous_addr).await?;
+        let mut rx = vec![0u8; 4096];
+
+        let reg = RendezvousMessage::RegisterPeer(RegisterPeer {
+            id: host_id.to_owned(),
+            serial: 0,
+        });
+        let reg_wire = reg.encode();
+        let reg_pk_wire = RendezvousMessage::RegisterPk(RegisterPk {
+            id: host_id.to_owned(),
+            uuid: device_uuid.to_vec(),
+            pk: host_pk.to_vec(),
+        })
+        .encode();
+
+        udp.send(&reg_wire).await?;
+        let n = timeout(self.config.timeout, udp.recv(&mut rx))
+            .await
+            .map_err(|_| RelayError::Timeout("RegisterPeerResponse"))??;
+        let requested_pk = match RendezvousMessage::decode(&rx[..n])? {
+            RendezvousMessage::RegisterPeerResponse(r) => r.request_pk,
+            _ => return Err(RelayError::UnexpectedResponse),
+        };
+        if requested_pk {
+            udp.send(&reg_pk_wire).await?;
+            let n = timeout(self.config.timeout, udp.recv(&mut rx))
+                .await
+                .map_err(|_| RelayError::Timeout("RegisterPkResponse"))??;
+            match RendezvousMessage::decode(&rx[..n])? {
+                RendezvousMessage::RegisterPkResponse(r) if r.result == RegisterPkResult::Ok => {}
+                RendezvousMessage::RegisterPkResponse(r) => {
+                    return Err(RelayError::RegisterPkRejected(r.result));
+                }
+                _ => return Err(RelayError::UnexpectedResponse),
+            }
+        }
+
+        let deadline = if wait_for_peer.is_zero() {
+            None
+        } else {
+            Some(tokio::time::Instant::now() + wait_for_peer)
+        };
+        let mut keepalive = tokio::time::interval_at(
+            tokio::time::Instant::now() + Duration::from_secs(20),
+            Duration::from_secs(20),
+        );
+        keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+        let rr = loop {
+            let sleep_fut = async {
+                match deadline {
+                    Some(d) => tokio::time::sleep_until(d).await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            tokio::pin!(sleep_fut);
+            tokio::select! {
+                _ = &mut sleep_fut => {
+                    return Err(RelayError::Timeout("incoming RequestRelay"));
+                }
+                _ = keepalive.tick() => {
+                    let _ = udp.send(&reg_wire).await;
+                }
+                recv = udp.recv(&mut rx) => {
+                    let n = recv?;
+                    match RendezvousMessage::decode(&rx[..n]) {
+                        Ok(RendezvousMessage::RequestRelay(req)) => break req,
+                        Ok(RendezvousMessage::RegisterPeerResponse(r)) => {
+                            if r.request_pk {
+                                let _ = udp.send(&reg_pk_wire).await;
+                            }
+                        }
+                        Ok(_) | Err(_) => continue,
+                    }
+                }
+            }
+        };
+
+        let relay_addr = if rr.relay_server.is_empty() {
+            self.config.relay_addr.clone()
+        } else {
+            rr.relay_server
+        };
+        let p2p_payload = if p2p_direct_port > 0 {
+            let addrs = crate::p2p::detect_local_candidate_addrs(
+                &self.config.rendezvous_addr,
+                p2p_direct_port,
+            );
+            crate::p2p::encode_p2p_candidates(&addrs)
+        } else {
+            rr.socket_addr
+        };
+
+        let mut hbbs_tcp = timeout(
+            self.config.timeout,
+            TcpStream::connect(&self.config.rendezvous_addr),
+        )
+        .await
+        .map_err(|_| RelayError::Timeout("signaling RelayResponse connect"))??;
+        let _ = hbbs_tcp.set_nodelay(true);
+        let reply = RendezvousMessage::RelayResponse(RelayResponse {
+            socket_addr: p2p_payload,
+            uuid: rr.uuid.clone(),
+            relay_server: relay_addr.clone(),
+            id: host_id.to_owned(),
+            refuse_reason: String::new(),
+        });
+        let mut out = BytesMut::new();
+        encode_frame(&reply.encode(), &mut out)?;
+        hbbs_tcp.write_all(&out).await?;
+        hbbs_tcp.flush().await?;
+        drop(hbbs_tcp);
+
+        let relay_stream = self.join_hbbr_at(&relay_addr, &rr.uuid).await?;
+        if p2p_direct_port == 0 {
+            return Ok((rr.uuid, Some(relay_stream)));
+        }
+
+        // Wait briefly to see whether the controller fell back to the relay tunnel.
+        // If P2P direct succeeded, the controller never joins the relay and `peek` times out cleanly.
+        let mut probe = [0u8; 1];
+        match timeout(Duration::from_millis(2500), relay_stream.peek(&mut probe)).await {
+            Ok(Ok(n)) if n > 0 => Ok((rr.uuid, Some(relay_stream))),
+            _ => Ok((rr.uuid, None)),
+        }
+    }
+
+    /// Signaling-assisted controller connect: uses the server purely as a signaling broker when
+    /// `prefer_p2p` is enabled, racing all host direct candidate addresses (local + observed public IP)
+    /// and seamlessly falling back to the self-hosted relay if direct traversal is blocked.
+    pub async fn controller_connect_signaled(
+        &self,
+        peer_id: &str,
+        prefer_p2p: bool,
+    ) -> Result<(String, TcpStream, crate::p2p::RouteKind), RelayError> {
+        let relay_uuid = Uuid::new_v4().to_string();
+        let mut hbbs_tcp = timeout(
+            self.config.timeout,
+            TcpStream::connect(&self.config.rendezvous_addr),
+        )
+        .await
+        .map_err(|_| RelayError::Timeout("signaling RequestRelay connect"))??;
+        let _ = hbbs_tcp.set_nodelay(true);
+        let req = RendezvousMessage::RequestRelay(RequestRelay {
+            id: peer_id.to_owned(),
+            uuid: relay_uuid.clone(),
+            socket_addr: Vec::new(),
+            relay_server: self.config.relay_addr.clone(),
+            secure: true,
+            licence_key: self.config.server_public_key.clone(),
+        });
+        let mut out = BytesMut::new();
+        encode_frame(&req.encode(), &mut out)?;
+        hbbs_tcp.write_all(&out).await?;
+        hbbs_tcp.flush().await?;
+
+        let resp_bytes = read_one_frame(&mut hbbs_tcp, self.config.timeout).await?;
+        let resp = match RendezvousMessage::decode(&resp_bytes)? {
+            RendezvousMessage::RelayResponse(r) => r,
+            _ => return Err(RelayError::UnexpectedResponse),
+        };
+        if !resp.refuse_reason.is_empty() {
+            return Err(RelayError::Refused(resp.refuse_reason));
+        }
+
+        if prefer_p2p {
+            let candidates = crate::p2p::parse_p2p_candidates(&resp.socket_addr);
+            if let Some((direct_tcp, addr)) =
+                crate::p2p::race_p2p_direct_connect(&candidates, Duration::from_millis(650)).await
+            {
+                return Ok((
+                    resp.uuid,
+                    direct_tcp,
+                    crate::p2p::RouteKind::P2pDirect(addr),
+                ));
+            }
+        }
+
+        let relay_addr = if resp.relay_server.is_empty() {
+            self.config.relay_addr.clone()
+        } else {
+            resp.relay_server
+        };
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        let relay_stream = self.join_hbbr_at(&relay_addr, &resp.uuid).await?;
+        let route = if prefer_p2p {
+            crate::p2p::RouteKind::RelayFallback
+        } else {
+            crate::p2p::RouteKind::RelayOnly
+        };
+        Ok((resp.uuid, relay_stream, route))
+    }
+
     /// Requests a relay session to `peer_id` through hbbs (zero manual UUID needed).
     pub async fn controller_request_relay(
         &self,

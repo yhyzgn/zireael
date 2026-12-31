@@ -181,6 +181,12 @@ async fn process_request_relay(
             if host_resp.uuid.is_empty() {
                 host_resp.uuid = req.uuid;
             }
+            if !host_resp.socket_addr.is_empty() {
+                host_resp.socket_addr = ciri_transport::append_observed_public_ip(
+                    &host_resp.socket_addr,
+                    host_udp_addr.ip(),
+                );
+            }
             host_resp
         }
         _ => {

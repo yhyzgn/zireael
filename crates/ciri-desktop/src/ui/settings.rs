@@ -236,8 +236,8 @@ impl ZireaelApp {
             .child(setting_row(
                 &theme,
                 IconName::Zap,
-                "同局域网自动直连加速（Happy-Eyeballs 竞速）",
-                "仍只使用机器识别码连接；同局域网自动 0 跳直连，跨网无缝回落自建中继",
+                "优先 P2P 点对点直连（中继仅作信令）",
+                "仅用机器识别码连接；经服务器交换地址后优先两端直连（0跳、不占中继带宽），遇严格 NAT 自动回落中继",
                 self.sw_auto_lan_direct.clone(),
             ))
             .child(Divider::new())

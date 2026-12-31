@@ -757,9 +757,9 @@ impl ZireaelApp {
                 this.persist_settings_and_sync(cx);
                 this.notify_info(
                     if checked {
-                        "已开启同局域网自动直连加速（Happy-Eyeballs 竞速，0跳低延迟）"
+                        "已开启优先 P2P 直连（中继仅作信令，失败自动回落中继）"
                     } else {
-                        "已关闭同局域网自动直连（全部流量统一经自建中继转发）"
+                        "已关闭 P2P 直连（全部流量统一经自建中继转发）"
                     },
                     cx,
                 );

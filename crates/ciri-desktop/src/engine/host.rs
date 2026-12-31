@@ -886,13 +886,22 @@ pub(super) async fn run_combined_host(
     bg_tasks.0.push(tokio::spawn(async move {
         loop {
             match client
-                .host_register_and_accept_relay(&device_id, &host_uuid, &host_pk, Duration::ZERO)
+                .host_register_and_accept_signaled(
+                    &device_id,
+                    &host_uuid,
+                    &host_pk,
+                    lan_direct_port,
+                    Duration::ZERO,
+                )
                 .await
             {
-                Ok((_uuid, tcp)) => {
+                Ok((_uuid, Some(tcp))) => {
                     if tx.send((tcp, SceneKind::Relay)).await.is_err() {
                         break;
                     }
+                }
+                Ok((_uuid, None)) => {
+                    // Controller connected directly via P2P; standby relay socket closed cleanly.
                 }
                 Err(_) => {
                     tokio::time::sleep(Duration::from_secs(3)).await;

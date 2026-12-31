@@ -358,4 +358,123 @@ mod tests {
 
         server.shutdown().await;
     }
+
+    #[tokio::test]
+    async fn signaling_only_p2p_direct_uses_zero_relay_bandwidth_and_falls_back_when_blocked() {
+        let server = ServerHandle::start(test_config(Some("p2p-key")))
+            .await
+            .unwrap();
+        let addrs = server.addrs();
+
+        let host_key = SigningKey::generate(&mut OsRng);
+        let ctrl_key = SigningKey::generate(&mut OsRng);
+        let host_fp = ed25519_fingerprint(&host_key.verifying_key());
+        let ctrl_fp = ed25519_fingerprint(&ctrl_key.verifying_key());
+        let host_pk = host_key.verifying_key().to_bytes();
+
+        // 1. P2P Direct success: relay acts ONLY as signaling broker (0 tunnels, 0 bytes forwarded).
+        let p2p_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let p2p_port = p2p_listener.local_addr().unwrap().port();
+
+        let host_client = HbbsClient::new(RelayConfig {
+            rendezvous_addr: addrs.rendezvous_addr.to_string(),
+            relay_addr: addrs.relay_addr.to_string(),
+            server_public_key: "p2p-key".into(),
+            timeout: Duration::from_secs(3),
+        });
+        let ctrl_client = HbbsClient::new(RelayConfig {
+            rendezvous_addr: addrs.rendezvous_addr.to_string(),
+            relay_addr: addrs.relay_addr.to_string(),
+            server_public_key: "p2p-key".into(),
+            timeout: Duration::from_secs(3),
+        });
+
+        let host_key_p2p = host_key.clone();
+        let host_accept = tokio::spawn(async move {
+            let (tcp, _peer) = p2p_listener.accept().await.unwrap();
+            let mut ch =
+                handshake_responder(tcp, &host_key_p2p, Some(&ctrl_fp), Duration::from_secs(3))
+                    .await
+                    .unwrap();
+            ch.send(b"hello-p2p-zero-hop").await.unwrap();
+        });
+        let host_sig = tokio::spawn(async move {
+            host_client
+                .host_register_and_accept_signaled(
+                    "p2p-host-1",
+                    b"p2p-uuid-1",
+                    &host_pk,
+                    p2p_port,
+                    Duration::from_secs(5),
+                )
+                .await
+                .unwrap()
+        });
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let (_uuid, p2p_stream, route) = ctrl_client
+            .controller_connect_signaled("p2p-host-1", true)
+            .await
+            .unwrap();
+        assert!(
+            matches!(route, ciri_transport::RouteKind::P2pDirect(_)),
+            "expected P2pDirect route, got {route:?}"
+        );
+        let mut ch =
+            handshake_initiator(p2p_stream, &ctrl_key, Some(&host_fp), Duration::from_secs(3))
+                .await
+                .unwrap();
+        assert_eq!(ch.recv(Duration::from_secs(3)).await.unwrap(), b"hello-p2p-zero-hop");
+        host_accept.await.unwrap();
+
+        let snap_after_p2p = server.metrics();
+        assert_eq!(snap_after_p2p.total_tunnels, 0);
+        assert_eq!(snap_after_p2p.bytes_forwarded, 0);
+        let (_u, standby_opt) = host_sig.await.unwrap();
+        assert!(standby_opt.is_none(), "unused relay standby must drop cleanly");
+
+        // 2. Automatic Relay Fallback when direct port is unreachable (simulating strict NAT).
+        let host_client_fb = HbbsClient::new(RelayConfig {
+            rendezvous_addr: addrs.rendezvous_addr.to_string(),
+            relay_addr: addrs.relay_addr.to_string(),
+            server_public_key: "p2p-key".into(),
+            timeout: Duration::from_secs(3),
+        });
+        let host_fb = tokio::spawn(async move {
+            let (_u, maybe_stream) = host_client_fb
+                .host_register_and_accept_signaled(
+                    "p2p-host-fb",
+                    b"p2p-uuid-fb",
+                    &host_pk,
+                    1, // unreachable port -> forces fallback
+                    Duration::from_secs(5),
+                )
+                .await
+                .unwrap();
+            let stream = maybe_stream.expect("host must receive fallback relay stream");
+            let mut ch =
+                handshake_responder(stream, &host_key, Some(&ctrl_fp), Duration::from_secs(3))
+                    .await
+                    .unwrap();
+            ch.send(b"hello-relay-fallback").await.unwrap();
+        });
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let (_u, fb_stream, fb_route) = ctrl_client
+            .controller_connect_signaled("p2p-host-fb", true)
+            .await
+            .unwrap();
+        assert_eq!(fb_route, ciri_transport::RouteKind::RelayFallback);
+        let mut ch_fb =
+            handshake_initiator(fb_stream, &ctrl_key, Some(&host_fp), Duration::from_secs(3))
+                .await
+                .unwrap();
+        assert_eq!(
+            ch_fb.recv(Duration::from_secs(3)).await.unwrap(),
+            b"hello-relay-fallback"
+        );
+        host_fb.await.unwrap();
+
+        server.shutdown().await;
+    }
 }

@@ -111,9 +111,11 @@ async fn connect_happy_eyeballs(
                 server_public_key: relay_key,
                 timeout: Duration::from_secs(10),
             });
-            let (_uuid, tcp) = client.controller_request_relay(&peer_id).await?;
+            let (_uuid, tcp, route) = client
+                .controller_connect_signaled(&peer_id, auto_lan_direct)
+                .await?;
             let _ = tcp.set_nodelay(true);
-            Ok::<(TcpStream, String), anyhow::Error>((tcp, "自建中继".into()))
+            Ok::<(TcpStream, String), anyhow::Error>((tcp, route.display_label()))
         }
     };
 
