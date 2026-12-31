@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-labelledby="banner-title">
-  <title id="banner-title">Zireael · 飞燕 — Pure-Rust GPU-Native Remote Desktop</title>
+  <title id="banner-title">Zireael — Pure-Rust GPU-Native Remote Desktop</title>
   <defs>
     <linearGradient id="bg-grad" x1="0" y1="0" x2="0" y2="320" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FFFFFF"/>
@@ -12,26 +12,21 @@
     </linearGradient>
   </defs>
 
-  <!-- Crisp light porcelain canvas -->
   <rect width="1200" height="320" rx="16" fill="url(#bg-grad)"/>
   <rect x="0.75" y="0.75" width="1198.5" height="318.5" rx="15.25" fill="none" stroke="#E4E4E7" stroke-width="1.5"/>
 
-  <!-- Subtle architectural axes -->
   <g stroke="#18181B" stroke-opacity="0.04" stroke-width="1">
     <line x1="600" y1="56" x2="600" y2="264"/>
     <line x1="294" y1="164" x2="906" y2="164"/>
   </g>
 
-  <!-- Top brand eyebrow -->
   <text x="600" y="36" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" letter-spacing="2.6" fill="#71717A">
-    ZIREAEL · 飞燕  /zɪˈreɪ.ɛl/  ·  PURE-RUST REMOTE DESKTOP
+    ZIREAEL  /zɪˈreɪ.ɛl/  ·  PURE-RUST GPU-NATIVE REMOTE DESKTOP
   </text>
 
-  <!-- Clean encrypted tunnel arcs -->
   <path d="M 906 148 C 780 120, 704 126, 600 164 C 496 202, 420 208, 294 148" fill="none" stroke="url(#line-fade)" stroke-width="1.5" stroke-dasharray="4 6"/>
   <path d="M 294 180 C 420 208, 496 202, 600 164 C 704 126, 780 120, 906 180" fill="none" stroke="#A1A1AA" stroke-opacity="0.5" stroke-width="1.2" stroke-dasharray="3 7"/>
 
-  <!-- Crisp animated light packets -->
   <circle r="3.2" fill="#18181B">
     <animateMotion dur="2.4s" repeatCount="indefinite" path="M 906 148 C 780 120, 704 126, 600 164 C 496 202, 420 208, 294 148"/>
   </circle>
@@ -42,7 +37,6 @@
     <animateMotion dur="2.8s" repeatCount="indefinite" path="M 294 180 C 420 208, 496 202, 600 164 C 704 126, 780 120, 906 180"/>
   </circle>
 
-  <!-- Central minimalist porcelain emblem medallion -->
   <g transform="translate(600 164)">
     <circle cx="0" cy="0" r="56" fill="none" stroke="#E4E4E7" stroke-width="1"/>
     <circle cx="0" cy="0" r="44" fill="#FFFFFF" stroke="#D4D4D8" stroke-width="1.2"/>
@@ -52,7 +46,6 @@
     </g>
   </g>
 
-  <!-- Left Endpoint Card: Controller -->
   <g transform="translate(56 80)">
     <rect width="238" height="168" rx="12" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.2"/>
     <rect x="16" y="16" width="206" height="68" rx="7" fill="#FAFAFA" stroke="#E4E4E7"/>
@@ -62,12 +55,11 @@
     <rect x="26" y="40" width="92" height="6" rx="3" fill="#18181B" opacity="0.22"/>
     <rect x="26" y="52" width="144" height="5" rx="2.5" fill="#71717A" opacity="0.28"/>
     <rect x="26" y="63" width="112" height="5" rx="2.5" fill="#A1A1AA" opacity="0.24"/>
-    <text x="16" y="112" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="600" fill="#18181B">Controller · 主控端</text>
+    <text x="16" y="112" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="600" fill="#18181B">Controller</text>
     <text x="16" y="133" font-family="ui-monospace, SFMono-Regular, monospace" font-size="11.5" fill="#52525B">GPUI Vulkan / DirectX / Metal</text>
     <text x="16" y="151" font-family="ui-monospace, SFMono-Regular, monospace" font-size="11" fill="#71717A">zireael · Right Ctrl Release</text>
   </g>
 
-  <!-- Right Endpoint Card: Host -->
   <g transform="translate(906 80)">
     <rect width="238" height="168" rx="12" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.2"/>
     <rect x="16" y="16" width="206" height="68" rx="7" fill="#FAFAFA" stroke="#E4E4E7"/>
@@ -75,12 +67,11 @@
     <rect x="122" y="27" width="90" height="46" rx="5" fill="#FFFFFF" stroke="#D4D4D8"/>
     <text x="70" y="54" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#18181B">4K DP-1</text>
     <text x="167" y="54" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#71717A">HDMI-A-1</text>
-    <text x="16" y="112" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="600" fill="#18181B">Host · 被控端</text>
+    <text x="16" y="112" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="600" fill="#18181B">Host Machine</text>
     <text x="16" y="133" font-family="ui-monospace, SFMono-Regular, monospace" font-size="11.5" fill="#52525B">Portal v2 + libpipewire-0.3</text>
     <text x="16" y="151" font-family="ui-monospace, SFMono-Regular, monospace" font-size="11" fill="#71717A">Privacy Curtain · Live Revoke</text>
   </g>
 
-  <!-- Bottom security strip -->
   <g transform="translate(310 272)">
     <rect width="580" height="30" rx="15" fill="#FFFFFF" stroke="#E4E4E7"/>
     <text x="290" y="19" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, monospace" font-size="11.5" fill="#52525B">

@@ -11,10 +11,9 @@
   <rect x="0.75" y="0.75" width="1198.5" height="246.5" rx="15.25" fill="none" stroke="#E4E4E7" stroke-width="1.5"/>
 
   <text x="600" y="34" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="600" letter-spacing="2.2" fill="#71717A">
-    ZIREAEL · 飞燕 DUAL-MODE ADAPTIVE 4K MEDIA PIPELINE
+    ZIREAEL DUAL-MODE ADAPTIVE 4K MEDIA PIPELINE
   </text>
 
-  <!-- Minimal connector lines with crisp moving dots -->
   <g stroke="#D4D4D8" stroke-width="1.5" stroke-dasharray="4 5">
     <line x1="266" y1="130" x2="334" y2="130"/>
     <line x1="566" y1="130" x2="634" y2="130"/>
@@ -30,7 +29,6 @@
     <animate attributeName="cx" values="866;934" dur="1.2s" begin="0.8s" repeatCount="indefinite"/>
   </circle>
 
-  <!-- Stage 1 -->
   <g transform="translate(36 58)">
     <rect width="230" height="144" rx="12" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.2"/>
     <text x="18" y="28" font-family="ui-monospace, monospace" font-size="10.5" font-weight="600" fill="#71717A">01 · CAPTURE</text>
@@ -40,7 +38,6 @@
     <text x="18" y="122" font-family="ui-monospace, monospace" font-size="11" fill="#3F3F46">Parallel BGRx → RGB24</text>
   </g>
 
-  <!-- Stage 2 -->
   <g transform="translate(336 58)">
     <rect width="230" height="144" rx="12" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.2"/>
     <text x="18" y="28" font-family="ui-monospace, monospace" font-size="10.5" font-weight="600" fill="#71717A">02 · DUAL CODEC</text>
@@ -51,7 +48,6 @@
     <text x="28" y="116" font-family="ui-monospace, monospace" font-size="10.5" fill="#52525B">Still: exact_tiles_v1 (0 diff)</text>
   </g>
 
-  <!-- Stage 3 -->
   <g transform="translate(636 58)">
     <rect width="230" height="144" rx="12" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.2"/>
     <text x="18" y="28" font-family="ui-monospace, monospace" font-size="10.5" font-weight="600" fill="#71717A">03 · E2E TUNNEL</text>
@@ -61,7 +57,6 @@
     <text x="18" y="122" font-family="ui-monospace, monospace" font-size="11" fill="#3F3F46">LAN :21199 / zireael-relay</text>
   </g>
 
-  <!-- Stage 4 -->
   <g transform="translate(936 58)">
     <rect width="230" height="144" rx="12" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.2"/>
     <text x="18" y="28" font-family="ui-monospace, monospace" font-size="10.5" font-weight="600" fill="#71717A">04 · GPU STAGE</text>
@@ -72,6 +67,6 @@
   </g>
 
   <text x="600" y="228" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#71717A">
-    Measured 4K DP-1 Sparse Delta Latency: p50 = 22 ms · Exact Pixel Diff = 0 · Single-Binary Relay = 2.2 MB
+    Measured 4K DP-1 Sparse Delta Latency: p50 = 16–22 ms · Exact Pixel Diff = 0 · Single-Binary Relay = 2.2 MB
   </text>
 </svg>
