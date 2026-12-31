@@ -684,6 +684,194 @@ pub fn import_profile_from_json(raw_json: &str) -> Result<ConnectionProfile> {
     save_device_profile(profile)
 }
 
+const SERVER_SHARE_PREFIX: &str = "zr1:";
+const SERVER_SHARE_MAGIC: [u8; 4] = *b"ZRC1";
+const SERVER_SHARE_VERSION: u8 = 1;
+
+/// Built-in shareable server configuration payload encoded as a `zr1:<base64url>` token.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerConfigShare {
+    pub v: u8,
+    pub s: String,
+    pub r: String,
+    pub k: String,
+    #[serde(default = "default_true")]
+    pub p: bool,
+}
+
+/// Encodes server coordinates (`server_addr`, `relay_addr`, `server_key`, `prefer_p2p`) into a
+/// compact, integrity-checked, Base64URL-encoded share string (`zr1:...`).
+pub fn encode_server_config_code(
+    server_addr: &str,
+    relay_addr: &str,
+    server_key: &str,
+    prefer_p2p: bool,
+) -> Result<String> {
+    let s = server_addr.trim();
+    let r = relay_addr.trim();
+    if s.is_empty() || r.is_empty() {
+        bail!("请先填写完整的信令服务器与中继服务器地址");
+    }
+    let payload = ServerConfigShare {
+        v: SERVER_SHARE_VERSION,
+        s: s.to_owned(),
+        r: r.to_owned(),
+        k: server_key.trim().to_owned(),
+        p: prefer_p2p,
+    };
+    let json = serde_json::to_vec(&payload).context("序列化服务器配置失败")?;
+    let digest = Sha256::digest(&json);
+    let checksum: [u8; 4] = [digest[0], digest[1], digest[2], digest[3]];
+
+    let masked = mask_server_share_bytes(&json, &checksum);
+    let mut raw = Vec::with_capacity(8 + masked.len());
+    raw.extend_from_slice(&SERVER_SHARE_MAGIC);
+    raw.extend_from_slice(&checksum);
+    raw.extend_from_slice(&masked);
+    Ok(format!("{SERVER_SHARE_PREFIX}{}", base64url_encode(&raw)))
+}
+
+/// Decodes and verifies a `zr1:<base64url>` server configuration token.
+pub fn decode_server_config_code(input: &str) -> Result<ServerConfigShare> {
+    let trimmed = input.trim();
+    let body = trimmed
+        .strip_prefix(SERVER_SHARE_PREFIX)
+        .ok_or_else(|| anyhow::anyhow!("不是有效的飞燕配置码（缺少 zr1: 前缀）"))?;
+    let raw = base64url_decode(body).context("配置码 Base64 解码失败，可能复制不完整")?;
+    if raw.len() < 9 || raw[..4] != SERVER_SHARE_MAGIC {
+        bail!("配置码格式无效或版本不受支持");
+    }
+    let checksum: [u8; 4] = [raw[4], raw[5], raw[6], raw[7]];
+    let plain = mask_server_share_bytes(&raw[8..], &checksum);
+    let digest = Sha256::digest(&plain);
+    if digest[..4] != checksum {
+        bail!("配置码校验失败（内容已被截断或篡改）");
+    }
+    let share: ServerConfigShare =
+        serde_json::from_slice(&plain).context("解析配置码载荷失败")?;
+    if share.v != SERVER_SHARE_VERSION {
+        bail!("不支持的配置码版本 v{}", share.v);
+    }
+    if share.s.trim().is_empty() || share.r.trim().is_empty() {
+        bail!("配置码缺少服务器或中继地址");
+    }
+    Ok(share)
+}
+
+fn mask_server_share_bytes(data: &[u8], salt: &[u8; 4]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut counter: u32 = 0;
+    let mut pos = 0;
+    while pos < data.len() {
+        let mut h = Sha256::new();
+        h.update(b"zireael-server-cfg-v1");
+        h.update(salt);
+        h.update(counter.to_le_bytes());
+        let block = h.finalize();
+        for &k in block.iter() {
+            if pos >= data.len() {
+                break;
+            }
+            out.push(data[pos] ^ k);
+            pos += 1;
+        }
+        counter = counter.wrapping_add(1);
+    }
+    out
+}
+
+const B64URL_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+fn base64url_encode(input: &[u8]) -> String {
+    let mut out = String::with_capacity((input.len() * 4).div_ceil(3));
+    let mut i = 0;
+    while i + 3 <= input.len() {
+        let n = ((input[i] as u32) << 16) | ((input[i + 1] as u32) << 8) | (input[i + 2] as u32);
+        out.push(B64URL_ALPHABET[((n >> 18) & 63) as usize] as char);
+        out.push(B64URL_ALPHABET[((n >> 12) & 63) as usize] as char);
+        out.push(B64URL_ALPHABET[((n >> 6) & 63) as usize] as char);
+        out.push(B64URL_ALPHABET[(n & 63) as usize] as char);
+        i += 3;
+    }
+    let rem = input.len() - i;
+    if rem == 1 {
+        let n = (input[i] as u32) << 16;
+        out.push(B64URL_ALPHABET[((n >> 18) & 63) as usize] as char);
+        out.push(B64URL_ALPHABET[((n >> 12) & 63) as usize] as char);
+    } else if rem == 2 {
+        let n = ((input[i] as u32) << 16) | ((input[i + 1] as u32) << 8);
+        out.push(B64URL_ALPHABET[((n >> 18) & 63) as usize] as char);
+        out.push(B64URL_ALPHABET[((n >> 12) & 63) as usize] as char);
+        out.push(B64URL_ALPHABET[((n >> 6) & 63) as usize] as char);
+    }
+    out
+}
+
+fn base64url_val(b: u8) -> Option<u32> {
+    match b {
+        b'A'..=b'Z' => Some((b - b'A') as u32),
+        b'a'..=b'z' => Some((b - b'a' + 26) as u32),
+        b'0'..=b'9' => Some((b - b'0' + 52) as u32),
+        b'-' | b'+' => Some(62),
+        b'_' | b'/' => Some(63),
+        _ => None,
+    }
+}
+
+fn base64url_decode(input: &str) -> Result<Vec<u8>> {
+    let bytes: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace() && *b != b'=')
+        .collect();
+    if bytes.len() % 4 == 1 {
+        bail!("invalid base64 length");
+    }
+    let mut out = Vec::with_capacity((bytes.len() * 3) / 4);
+    let mut i = 0;
+    while i + 4 <= bytes.len() {
+        let (Some(a), Some(b), Some(c), Some(d)) = (
+            base64url_val(bytes[i]),
+            base64url_val(bytes[i + 1]),
+            base64url_val(bytes[i + 2]),
+            base64url_val(bytes[i + 3]),
+        ) else {
+            bail!("invalid base64 character");
+        };
+        let n = (a << 18) | (b << 12) | (c << 6) | d;
+        out.push(((n >> 16) & 0xFF) as u8);
+        out.push(((n >> 8) & 0xFF) as u8);
+        out.push((n & 0xFF) as u8);
+        i += 4;
+    }
+    let rem = bytes.len() - i;
+    if rem == 2 {
+        let (Some(a), Some(b)) = (base64url_val(bytes[i]), base64url_val(bytes[i + 1])) else {
+            bail!("invalid base64 character");
+        };
+        if (b & 0x0F) != 0 {
+            bail!("non-canonical base64 trailing bits");
+        }
+        let n = (a << 18) | (b << 12);
+        out.push(((n >> 16) & 0xFF) as u8);
+    } else if rem == 3 {
+        let (Some(a), Some(b), Some(c)) = (
+            base64url_val(bytes[i]),
+            base64url_val(bytes[i + 1]),
+            base64url_val(bytes[i + 2]),
+        ) else {
+            bail!("invalid base64 character");
+        };
+        if (c & 0x03) != 0 {
+            bail!("non-canonical base64 trailing bits");
+        }
+        let n = (a << 18) | (b << 12) | (c << 6);
+        out.push(((n >> 16) & 0xFF) as u8);
+        out.push(((n >> 8) & 0xFF) as u8);
+    }
+    Ok(out)
+}
+
 pub fn toggle_device_favorite(device_key: &str) -> Result<bool> {
     let devices_path = default_devices_path();
     let mut book = DeviceBook::load(&devices_path).unwrap_or_default();
@@ -1154,5 +1342,32 @@ mod tests {
         let empty = DeviceBook::load(&path).unwrap();
         let _ = fs::remove_file(&path);
         assert!(empty.devices.is_empty());
+    }
+
+    #[test]
+    fn server_config_share_code_roundtrips_and_detects_tampering() {
+        let code = encode_server_config_code(
+            "10.10.0.89:21116",
+            "10.10.0.89:21117",
+            "RCAk3+nz556ZC+k8rnX1wopRsCnthla7uoThkoWbHzY=",
+            true,
+        )
+        .expect("encode");
+        assert!(code.starts_with("zr1:"));
+        assert!(!code.contains("10.10.0.89"));
+        assert!(!code.contains("RCAk3+nz"));
+
+        let decoded = decode_server_config_code(&code).expect("decode");
+        assert_eq!(decoded.s, "10.10.0.89:21116");
+        assert_eq!(decoded.r, "10.10.0.89:21117");
+        assert_eq!(decoded.k, "RCAk3+nz556ZC+k8rnX1wopRsCnthla7uoThkoWbHzY=");
+        assert!(decoded.p);
+
+        let mut tampered = code.clone().into_bytes();
+        let last = tampered.len() - 1;
+        tampered[last] = if tampered[last] == b'A' { b'B' } else { b'A' };
+        let tampered_str = String::from_utf8(tampered).unwrap();
+        assert!(decode_server_config_code(&tampered_str).is_err());
+        assert!(decode_server_config_code(&code[..12]).is_err());
     }
 }

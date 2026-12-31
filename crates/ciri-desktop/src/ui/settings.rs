@@ -101,17 +101,34 @@ impl ZireaelApp {
                                     .child("配置用于设备识别码连接与在线状态检测的自建中继服务器"),
                             ),
                     )
-                    .child(zr_button(
-                        "net-import-json",
-                        &theme,
-                        BtnKind::Secondary,
-                        BtnSize::Compact,
-                        Some(IconName::Clipboard),
-                        "从剪贴板导入配置",
-                        cx.listener(|this, _ev, _w, cx| {
-                            this.import_from_clipboard(cx);
-                        }),
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(zr_button(
+                                "net-export-code",
+                                &theme,
+                                BtnKind::Secondary,
+                                BtnSize::Compact,
+                                Some(IconName::Copy),
+                                "导出配置码",
+                                cx.listener(|this, _ev, _w, cx| {
+                                    this.export_server_config_to_clipboard(cx);
+                                }),
+                            ))
+                            .child(zr_button(
+                                "net-import-json",
+                                &theme,
+                                BtnKind::Secondary,
+                                BtnSize::Compact,
+                                Some(IconName::Clipboard),
+                                "导入配置",
+                                cx.listener(|this, _ev, _w, cx| {
+                                    this.import_from_clipboard(cx);
+                                }),
+                            )),
+                    ),
             )
             .child(Divider::new())
             .child(

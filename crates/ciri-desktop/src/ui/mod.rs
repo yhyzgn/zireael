@@ -45,7 +45,8 @@ use crate::engine::{
 };
 use crate::storage::{
     AppSettings, ConnectionProfile, HostStatusSnapshot, collect_host_status,
-    import_profile_from_json, now_epoch_ms, query_devices_online, run_server_diagnostics,
+    decode_server_config_code, encode_server_config_code, import_profile_from_json, now_epoch_ms,
+    query_devices_online, run_server_diagnostics,
     save_device_profile,
 };
 use crate::transfer::{HostPolicyToggles, default_local_transfer_dir};
@@ -1557,30 +1558,86 @@ impl ZireaelApp {
         }
     }
 
+    pub(super) fn export_server_config_to_clipboard(&mut self, cx: &mut Context<Self>) {
+        let server_addr = self.server_addr_input.read(cx).value().trim().to_owned();
+        let relay_addr = self.relay_addr_input.read(cx).value().trim().to_owned();
+        let server_key = self.server_key_input.read(cx).value().trim().to_owned();
+        match encode_server_config_code(
+            &server_addr,
+            &relay_addr,
+            &server_key,
+            self.settings.auto_lan_direct,
+        ) {
+            Ok(code) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(code));
+                self.notify_success("已编码并导出服务器配置码（zr1:...）到剪贴板", cx);
+            }
+            Err(err) => {
+                self.notify_error(format!("导出失败: {err}"), cx);
+            }
+        }
+    }
+
     pub(super) fn import_from_clipboard(&mut self, cx: &mut Context<Self>) {
         let text = cx.read_from_clipboard().and_then(|item| item.text());
         match text {
-            Some(raw) => match import_profile_from_json(&raw) {
-                Ok(prof) => {
-                    if !prof.hbbs.trim().is_empty() && !prof.relay.trim().is_empty() {
-                        self.settings.server_addr = prof.hbbs.clone();
-                        self.settings.relay_addr = prof.relay.clone();
-                        self.settings.server_key = prof.relay_key.clone();
-                        self.server_addr_input
-                            .update(cx, |i, cx| i.set_value(prof.hbbs.clone(), cx));
-                        self.relay_addr_input
-                            .update(cx, |i, cx| i.set_value(prof.relay.clone(), cx));
-                        self.server_key_input
-                            .update(cx, |i, cx| i.set_value(prof.relay_key.clone(), cx));
-                        self.persist_settings_and_sync(cx);
+            Some(raw) => {
+                if raw.trim().starts_with("zr1:") {
+                    match decode_server_config_code(&raw) {
+                        Ok(share) => {
+                            self.settings.server_addr = share.s.clone();
+                            self.settings.relay_addr = share.r.clone();
+                            self.settings.server_key = share.k.clone();
+                            self.settings.auto_lan_direct = share.p;
+                            self.server_addr_input
+                                .update(cx, |i, cx| i.set_value(share.s, cx));
+                            self.relay_addr_input
+                                .update(cx, |i, cx| i.set_value(share.r, cx));
+                            self.server_key_input
+                                .update(cx, |i, cx| i.set_value(share.k, cx));
+                            self.sw_auto_lan_direct
+                                .update(cx, |sw, cx| sw.set_checked(share.p, cx));
+                            self.persist_settings_and_sync(cx);
+                            if self.is_host_running() {
+                                if let Ok(mut guard) = self.lan_host.lock() {
+                                    if let Some(old) = guard.take() {
+                                        old.stop();
+                                    }
+                                }
+                                self.start_host_service();
+                            }
+                            self.notify_success("已解码并导入服务器配置", cx);
+                            self.refresh_online_status(cx);
+                            cx.notify();
+                        }
+                        Err(err) => {
+                            self.notify_error(format!("导入配置码失败: {err}"), cx);
+                        }
                     }
-                    self.notify_success(format!("已导入配置「{}」", prof.name), cx);
-                    self.refresh_status(cx);
+                    return;
                 }
-                Err(err) => {
-                    self.notify_error(format!("导入失败: {err}"), cx);
+                match import_profile_from_json(&raw) {
+                    Ok(prof) => {
+                        if !prof.hbbs.trim().is_empty() && !prof.relay.trim().is_empty() {
+                            self.settings.server_addr = prof.hbbs.clone();
+                            self.settings.relay_addr = prof.relay.clone();
+                            self.settings.server_key = prof.relay_key.clone();
+                            self.server_addr_input
+                                .update(cx, |i, cx| i.set_value(prof.hbbs.clone(), cx));
+                            self.relay_addr_input
+                                .update(cx, |i, cx| i.set_value(prof.relay.clone(), cx));
+                            self.server_key_input
+                                .update(cx, |i, cx| i.set_value(prof.relay_key.clone(), cx));
+                            self.persist_settings_and_sync(cx);
+                        }
+                        self.notify_success(format!("已导入配置「{}」", prof.name), cx);
+                        self.refresh_status(cx);
+                    }
+                    Err(err) => {
+                        self.notify_error(format!("导入失败: {err}"), cx);
+                    }
                 }
-            },
+            }
             None => {
                 self.notify_error("剪贴板为空", cx);
             }
