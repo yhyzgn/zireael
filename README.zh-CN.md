@@ -73,7 +73,7 @@
     </td>
     <td width="50%" valign="top">
       <h3>🚀 2.2 MB 零限速自研中继</h3>
-      纯 Rust 单二进制 <code>zireael-relay</code> 替代 <code>hbbs</code> + <code>hbbr</code> + <code>s6</code> + <code>SQLite</code>，100% 兼容 1.1.16 协议，实测中继吞吐 <strong>779 MB/s</strong>、延迟 <strong>1.9 ms p50</strong>。
+      纯 Rust 单二进制 <code>zireael-relay</code> 集成会合信令、在线探测与零限速密文中继，无需数据库与外部运行库，实测中继吞吐 <strong>779 MB/s</strong>、延迟 <strong>1.9 ms p50</strong>。
     </td>
   </tr>
 </table>
@@ -88,13 +88,13 @@
 
 ## 📊 实测性能基准
 
-| 指标 | 飞燕（`zireael` + `zireael-relay`） | 上游 `hbbr` 1.1.16 |
-| :--- | :---: | :---: |
-| 4K 中继吞吐（本地基准实测） | **779 MB/s** | 16.2 MB/s |
-| 中继中位延迟（`p50`） | **1.9 ms** | 104 ms |
-| 4K DP-1 稀疏增量端到端延迟（`p50`） | **16–22 ms** | — |
-| 静止画面精度（`exact_tiles_v1`） | **0 像素误差（逐像素无损）** | 有损压缩 |
-| 中继服务端单文件体积 | **约 2.2 MB**（零外部依赖） | 多进程 + SQLite |
+| 指标 | 实测表现（`zireael` + `zireael-relay`） |
+| :--- | :---: |
+| 4K 中继吞吐（本地基准实测） | **779 MB/s** |
+| 中继中位延迟（`p50`） | **1.9 ms** |
+| 4K DP-1 稀疏增量端到端延迟（`p50`） | **16–22 ms** |
+| 静止画面精度（`exact_tiles_v1`） | **0 像素误差（逐像素无损）** |
+| 中继服务端单文件体积 | **约 2.2 MB**（零外部依赖 / 无需数据库） |
 
 ---
 
@@ -220,7 +220,7 @@ SR_ADVERTISE_RELAY=<server-ip>:21117 ZR_RELAY_KEY=<your-shared-key> \
 | :--- | :--- |
 | `crates/zr-gpui` | 原生桌面客户端 `zireael`（GPUI 工作台、局域网直连/发现与中继连接、设备管理、文件传输、多屏隐私幕布、托盘常驻与浮动控制中心） |
 | `crates/zr-cli` | 跨平台命令行工具 `zireael-cli`（无头宿主服务、连接测试、配置导入、策略控制与端到端基准测试） |
-| `crates/zr-relay-server` | 纯 Rust 零限速会合+中继服务端 `zireael-relay`（100% 兼容 `hbbs`/`hbbr` 1.1.16 协议） |
+| `crates/zr-relay-server` | 纯 Rust 单文件零限速会合+中继服务端 `zireael-relay`（约 2.2 MB，无需数据库） |
 | `crates/zr-access` | `UA-01`/`UA-02` 能力交集评估、`0600` 原子策略持久化、认证锁定与文件白名单防逃逸守卫 |
 | `crates/zr-media` | OpenH264 实时 P 帧 + `exact_tiles_v1` 4K 无损双模编解码与二进制线协议 |
 | `crates/zr-relay` | 会合客户端与 `X25519` / `HKDF-SHA256` / `ChaCha20-Poly1305` / `Ed25519` 双向钉扎加密通道 |

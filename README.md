@@ -73,7 +73,7 @@ Built on Zed's **GPUI** GPU-accelerated rendering engine, **Wayland Desktop Port
     </td>
     <td width="50%" valign="top">
       <h3>🚀 2.2 MB Zero-Throttle Relay Server</h3>
-      Pure-Rust <code>zireael-relay</code> replaces <code>hbbs</code> + <code>hbbr</code> + <code>s6</code> + <code>SQLite</code> with 100% 1.1.16 wire compatibility — delivering <strong>779 MB/s</strong> throughput and <strong>1.9 ms p50</strong> relay latency.
+      Pure-Rust single-binary <code>zireael-relay</code> combines rendezvous, online presence, and encrypted relay with zero runtime dependencies — delivering <strong>779 MB/s</strong> throughput and <strong>1.9 ms p50</strong> latency.
     </td>
   </tr>
 </table>
@@ -88,13 +88,13 @@ Built on Zed's **GPUI** GPU-accelerated rendering engine, **Wayland Desktop Port
 
 ## 📊 Measured Performance Benchmarks
 
-| Metric | Zireael (`zireael` + `zireael-relay`) | Upstream `hbbr` 1.1.16 |
-| :--- | :---: | :---: |
-| Relay Throughput (4K stream, local benchmark) | **779 MB/s** | 16.2 MB/s |
-| Relay Median Latency (`p50`) | **1.9 ms** | 104 ms |
-| 4K DP-1 Sparse Delta End-to-End Latency (`p50`) | **16–22 ms** | — |
-| Still Frame Pixel Accuracy (`exact_tiles_v1`) | **0 pixel diff (Bit-Exact)** | Lossy |
-| Relay Server Single Binary Size | **~2.2 MB** (zero runtime deps) | Multi-daemon + SQLite |
+| Metric | Measured Result (`zireael` + `zireael-relay`) |
+| :--- | :---: |
+| Relay Throughput (4K stream, local benchmark) | **779 MB/s** |
+| Relay Median Latency (`p50`) | **1.9 ms** |
+| 4K DP-1 Sparse Delta End-to-End Latency (`p50`) | **16–22 ms** |
+| Still Frame Pixel Accuracy (`exact_tiles_v1`) | **0 pixel diff (Bit-Exact)** |
+| Relay Server Single Binary Size | **~2.2 MB** (zero external deps / no DB) |
 
 ---
 
@@ -220,7 +220,7 @@ SR_ADVERTISE_RELAY=<server-ip>:21117 ZR_RELAY_KEY=<your-shared-key> \
 | :--- | :--- |
 | `crates/zr-gpui` | Native GPUI desktop client (`zireael`): Bento workbench, LAN direct/discovery & relay connect, device book, `FileOnly` transfer, privacy curtain, tray resident runtime, and Control Center |
 | `crates/zr-cli` | Headless CLI (`zireael-cli`) for hosting, connecting, profile import, policy control, and automated E2E benchmarks |
-| `crates/zr-relay-server` | Pure-Rust zero-throttling rendezvous + relay server (`zireael-relay`), 100% wire-compatible with `hbbs`/`hbbr` 1.1.16 |
+| `crates/zr-relay-server` | Pure-Rust single-binary rendezvous + zero-throttling relay server (`zireael-relay`, ~2.2 MB) |
 | `crates/zr-access` | `UA-01`/`UA-02` capability intersection, fail-closed `0600` policy store, auth lockout, and `files_guard` symlink/path-traversal containment |
 | `crates/zr-media` | Dual-mode OpenH264 P-frame + `exact_tiles_v1` 4K lossless codec and session wire protocol |
 | `crates/zr-relay` | Rendezvous client + `X25519` / `HKDF-SHA256` / `ChaCha20-Poly1305` / `Ed25519` mutually pinned secure channel |
