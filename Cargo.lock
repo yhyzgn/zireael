@@ -1057,6 +1057,7 @@ dependencies = [
  "ciri-transport",
  "ciri-wayland-grab",
  "ed25519-dalek",
+ "embed-resource",
  "enigo",
  "gpui",
  "gpui_platform",
