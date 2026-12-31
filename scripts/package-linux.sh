@@ -6,7 +6,7 @@ DIST_DIR="$ROOT/dist"
 STAGE="$DIST_DIR/zireael-linux-x86_64"
 ARCHIVE="$DIST_DIR/zireael-linux-x86_64.tar.gz"
 
-cargo build --manifest-path "$ROOT/Cargo.toml" --release -p zr-cli -p zr-gpui -p zr-relay-server
+cargo build --manifest-path "$ROOT/Cargo.toml" --release -p ciri-cli -p ciri-desktop -p ciri-relay
 
 rm -rf "$STAGE" "$ARCHIVE"
 mkdir -p "$STAGE"

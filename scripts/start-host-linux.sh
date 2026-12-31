@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$ROOT/target/release/zireael-cli"
 if [ ! -x "$BIN" ]; then
   echo "Building zireael-cli release binary..."
-  cargo build --manifest-path "$ROOT/Cargo.toml" --release -p zr-cli
+  cargo build --manifest-path "$ROOT/Cargo.toml" --release -p ciri-cli
 fi
 
 HOST_IP="${HOST_IP:-172.16.103.126}"

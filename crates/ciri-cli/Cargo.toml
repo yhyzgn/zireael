@@ -1,0 +1,33 @@
+[package]
+name = "ciri-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "zireael-cli"
+path = "src/main.rs"
+
+[features]
+default = ["h264"]
+h264 = ["ciri-media/h264"]
+
+[dependencies]
+anyhow.workspace = true
+ciri-access = { path = "../ciri-access" }
+ciri-media = { path = "../ciri-media", default-features = false }
+ciri-transport = { path = "../ciri-transport" }
+clap.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ciri-platform = { path = "../ciri-platform" }
+
+[lints]
+workspace = true

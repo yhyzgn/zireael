@@ -1,0 +1,29 @@
+[package]
+name = "ciri-relay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "ciri_relay"
+path = "src/lib.rs"
+
+[[bin]]
+name = "zireael-relay"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+clap = { workspace = true, features = ["env"] }
+ciri-transport = { path = "../ciri-transport" }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+
+[dev-dependencies]
+ed25519-dalek.workspace = true
+rand.workspace = true
+
+[lints]
+workspace = true

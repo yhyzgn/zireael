@@ -21,8 +21,8 @@ jobs:
 
       - name: Test and build pure-Rust zireael-cli.exe and zireael.exe
         run: |
-          cargo test -p zr-access -p zr-media -p zr-relay -p zr-cli
-          cargo build --release --target x86_64-pc-windows-msvc -p zr-cli -p zr-gpui
+          cargo test -p ciri-access -p ciri-media -p ciri-transport -p ciri-platform -p ciri-cli
+          cargo build --release --target x86_64-pc-windows-msvc -p ciri-cli -p ciri-desktop
 
       - name: Package Windows zip
         shell: pwsh

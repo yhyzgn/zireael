@@ -16,16 +16,16 @@ if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
     export CXX_x86_64_pc_windows_gnu=x86_64-w64-mingw32-g++
     cargo build --manifest-path "$ROOT/Cargo.toml" --release \
       --target x86_64-pc-windows-gnu \
-      -p zr-cli
+      -p ciri-cli
   else
     echo "[zireael] host mingw32-g++ not found; building Windows CLI without openh264 feature (exact + motion-jpeg)"
     cargo build --manifest-path "$ROOT/Cargo.toml" --release \
       --target x86_64-pc-windows-gnu \
-      -p zr-cli --no-default-features
+      -p ciri-cli --no-default-features
   fi
 else
   echo "[zireael] host mingw-w64 not found; building inside Docker ($IMAGE)"
-  docker build -f "$ROOT/Dockerfile.windows" -t "$IMAGE" "$ROOT"
+  docker build -f "$ROOT/deploy/windows/Dockerfile" -t "$IMAGE" "$ROOT"
   docker run --rm \
     -v "$ROOT:/src" \
     -v "${CARGO_HOME:-$HOME/.cargo}/registry:/usr/local/cargo/registry" \

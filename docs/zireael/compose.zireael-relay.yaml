@@ -7,7 +7,7 @@ services:
   zireael-relay:
     build:
       context: ../..
-      dockerfile: Dockerfile.relay
+      dockerfile: deploy/relay/Dockerfile
       args:
         RUST_IMAGE: "${RUST_IMAGE:-rust:1.85-bookworm}"
         RUNTIME_IMAGE: "${RUNTIME_IMAGE:-debian:bookworm-slim}"

@@ -25,7 +25,7 @@ CLI_BIN="$ROOT/target/release/zireael-cli"
 RELAY_BIN="$ROOT/target/release/zireael-relay"
 if [[ ! -x "$GUI_BIN" || ! -x "$CLI_BIN" || ! -x "$RELAY_BIN" ]]; then
   echo "[zireael] building release binaries first..."
-  cargo build --manifest-path "$ROOT/Cargo.toml" --release -p zr-cli -p zr-gpui -p zr-relay-server
+  cargo build --manifest-path "$ROOT/Cargo.toml" --release -p ciri-cli -p ciri-desktop -p ciri-relay
 fi
 
 mkdir -p "$BIN_DIR" "$APP_DIR" "$ICON_DIR"

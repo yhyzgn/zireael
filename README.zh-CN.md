@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/yhyzgn/zireael/blob/main/LICENCE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-18181B?style=flat-square" alt="License: AGPL-3.0-only"></a>
-  <img src="https://img.shields.io/badge/Rust-Pure_Rust_9--Crate-27272A?style=flat-square&logo=rust&logoColor=white" alt="Pure Rust">
+  <img src="https://img.shields.io/badge/Rust-Pure_Rust_8--Crate-27272A?style=flat-square&logo=rust&logoColor=white" alt="Pure Rust">
   <img src="https://img.shields.io/badge/UI-GPUI_原生渲染-3F3F46?style=flat-square" alt="GPUI Native">
   <img src="https://img.shields.io/badge/加密-X25519_%2B_ChaCha20_%2B_Ed25519-52525B?style=flat-square" alt="E2E Encrypted">
   <img src="https://img.shields.io/badge/中继-2.2_MB_%C2%B7_779_MB%2Fs-2E6F52?style=flat-square" alt="Zero-Throttle Relay">
@@ -162,7 +162,7 @@ sequenceDiagram
 | 📁 双向安全文件传输（主控 & `FileOnly` 被控） | ✅ 完整支持 | ✅ 已验证 | 🛠️ 代码已适配 |
 | 📋 双向文本剪贴板同步 | ✅ `wl-clipboard` / `xclip` | ✅ PowerShell UTF-8 | ✅ `pbpaste` / `pbcopy` |
 | 🛡️ 隐私幕布 / 防休眠 / 锁屏 / 开机自启 | ✅ 完整支持 | ✅ 已实现 | ✅ 已实现 |
-| 🎥 被控端桌面画面采集与键鼠注入 | ✅ **Portal v2 + PipeWire** | 🗺️ 规划中（DXGI） | 🗺️ 规划中（ScreenCaptureKit） |
+| 🎥 被控端桌面画面采集与键鼠注入 | ✅ **Portal v2 + PipeWire** | ✅ **xcap + SendInput**（已实现，待真机回归） | ✅ **xcap + CGEvent**（已实现，待真机回归） |
 
 ---
 
@@ -201,38 +201,91 @@ zireael
 
 ### 📡 自建纯 Rust 会合 + 中继服务端（`zireael-relay`）
 
-```bash
-# 直接运行（单文件约 2.2 MB）
-zireael-relay --advertise-relay <server-ip>:21117 --key <your-shared-key>
+#### 1. 共享密钥（`ZR_RELAY_KEY`）如何生成？
+`ZR_RELAY_KEY` 是中继服务端的**准入共享密钥**（恒定时间校验，防止未授权设备占用中继带宽；实际会话数据由主被控两端独立端到端加密，中继全程不可见明文）。推荐使用 **32 字节（256-bit）随机 Base64 字符串**（留空则仅限可信隔离局域网开放接入）：
 
-# 或通过 Docker Compose 一键部署
-SR_ADVERTISE_RELAY=<server-ip>:21117 ZR_RELAY_KEY=<your-shared-key> \
-  docker compose -f docs/zireael/compose.zireael-relay.yaml up -d --build
+```bash
+# 一键生成（自动选择 openssl / python3 / urandom）
+./scripts/deploy-relay.sh --gen-key
+
+# 或手动生成（Linux / macOS）
+openssl rand -base64 32
+# 或使用 Python（全平台）
+python3 -c 'import os, base64; print(base64.b64encode(os.urandom(32)).decode())'
 ```
+
+Windows PowerShell 生成：
+```powershell
+$b = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b)
+```
+
+#### 2. 四种一键部署方式（需放行 `21115/tcp`、`21116/tcp+udp`、`21117/tcp`）
+
+仓库提供统一一键部署脚本 [`scripts/deploy-relay.sh`](scripts/deploy-relay.sh) 与配置模板 [`deploy/relay/`](deploy/relay/)（不传 `--key` 时自动生成强随机密钥）：
+
+```bash
+# 方式 A：Docker Compose 一键部署（推荐，自动生成 deploy/relay/.env）
+./scripts/deploy-relay.sh --mode docker-compose --host <服务器IP或域名>
+
+# 方式 B：Docker 单容器一键部署
+./scripts/deploy-relay.sh --mode docker-run --host <服务器IP或域名>
+
+# 方式 C：Linux 裸机 systemd 服务一键部署（/etc/zireael/relay.env + 开机自启）
+./scripts/deploy-relay.sh --mode systemd --host <服务器IP或域名>
+
+# 方式 D：单文件直接运行（约 2.2 MB，适合开发/局域网临时联调）
+./scripts/deploy-relay.sh --mode binary --host <服务器IP或域名>
+```
+
+#### 3. 常用环境变量与验证
+
+| 环境变量 / CLI 参数 | 默认值 | 说明 |
+| :--- | :---: | :--- |
+| `SR_ADVERTISE_RELAY` / `--advertise-relay` | *(空)* | 外部可达中继地址 `IP或域名:21117`（NAT/公网必填） |
+| `ZR_RELAY_KEY` / `--key` | *(空)* | 共享访问密钥（公网强烈建议配置 256-bit Base64） |
+| `ZR_RELAY_BIND` / `--bind` | `0.0.0.0` | 监听地址 |
+| `SR_RENDEZVOUS_PORT` / `--rendezvous-port` | `21116` | 会合端口（TCP+UDP；在线探测自动绑定 `N - 1`） |
+| `ZR_RELAY_PORT` / `--relay-port` | `21117` | 加密中继 TCP 端口 |
+| `ZR_RELAY_BUF_KIB` / `--relay-buf-kib` | `256` | 每方向双向转发缓冲大小（KiB，`16..=4096`） |
+
+部署完成后用客户端 CLI 一键验证连通性与延迟：
+```bash
+zireael-cli relay-check --server <服务器IP或域名>:21116 --relay <服务器IP或域名>:21117 --key "<共享密钥>"
+zireael-cli relay-bench --server <服务器IP或域名>:21116 --relay <服务器IP或域名>:21117 --key "<共享密钥>"
+```
+
+完整运维手册（防火墙、云服务器安全组、手动模板、升级与卸载）见 📖 [中继服务端完整部署与配置指南](docs/zireael/RELAY-DEPLOYMENT.zh-CN.md)。
+
+### 📂 配置与数据目录划分（与安装目录隔离）
+
+所有配置、密钥、设备列表与日志均按操作系统标准保存在用户数据目录（`0600` 原子写入），**不保存在程序安装目录**：
+- **Linux**：`~/.local/state/zireael/`（遵循 `$XDG_STATE_HOME`）
+- **Windows**：`%LOCALAPPDATA%\zireael\`
+- **macOS**：`~/Library/Application Support/Zireael/`
 
 ---
 
 ## 📦 工作区架构
 
-9-crate 纯 Rust 工作区（全局 `warnings = "deny"`，除极简 FFI 桥接 `zr-wayland-grab` 外全仓 `unsafe_code = "forbid"`）：
+8-crate 纯 Rust 工作区（统一以 `ciri-*` 为包前缀，呼应 Zireael / Ciri 命名初衷；全局 `warnings = "deny"`，除极简 FFI 桥接 `ciri-wayland-grab` 外全仓 `unsafe_code = "forbid"`）：
 
-| Crate | 职责说明 |
-| :--- | :--- |
-| `crates/zr-gpui` | 原生桌面客户端 `zireael`（GPUI 工作台、局域网直连/发现与中继连接、设备管理、文件传输、多屏隐私幕布、托盘常驻与浮动控制中心） |
-| `crates/zr-cli` | 跨平台命令行工具 `zireael-cli`（无头宿主服务、连接测试、配置导入、策略控制与端到端基准测试） |
-| `crates/zr-relay-server` | 纯 Rust 单文件零限速会合+中继服务端 `zireael-relay`（约 2.2 MB，无需数据库） |
-| `crates/zr-access` | `UA-01`/`UA-02` 能力交集评估、`0600` 原子策略持久化、认证锁定与文件白名单防逃逸守卫 |
-| `crates/zr-media` | OpenH264 实时 P 帧 + `exact_tiles_v1` 4K 无损双模编解码与二进制线协议 |
-| `crates/zr-relay` | 会合客户端与 `X25519` / `HKDF-SHA256` / `ChaCha20-Poly1305` / `Ed25519` 双向钉扎加密通道 |
-| `crates/zr-wayland` | 纯 `zbus` XDG Desktop Portal `RemoteDesktop` v2 多屏令牌持久轮换与键鼠滚轮注入 |
-| `crates/zr-wayland-grab` | 隔离的 Wayland 快捷键独占、指针约束与右 Ctrl 即时释放桥接 |
-| `crates/zr-capture` | `libpipewire-0.3` 单连接多屏丢旧取新抓帧与并行色彩转换 |
+| Crate | 分层 | 职责说明 |
+| :--- | :---: | :--- |
+| `crates/ciri-desktop` | 应用 (`zireael`) | 原生桌面客户端（GPUI 工作台、局域网直连/发现与中继连接、设备管理、文件传输、多屏隐私幕布、托盘常驻与浮动控制中心） |
+| `crates/ciri-cli` | 应用 (`zireael-cli`) | 跨平台命令行工具（无头宿主服务、连接测试、配置导入、策略控制与端到端基准测试） |
+| `crates/ciri-relay` | 服务端 (`zireael-relay`) | 纯 Rust 单文件零限速会合+中继服务端（约 2.2 MB，无需数据库） |
+| `crates/ciri-access` | 核心库 | `UA-01`/`UA-02` 能力交集评估、`0600` 原子策略持久化、认证锁定与文件白名单防逃逸守卫 |
+| `crates/ciri-media` | 核心库 | OpenH264 实时 P 帧 + `exact_tiles_v1` 4K 无损双模编解码与二进制线协议 |
+| `crates/ciri-transport` | 核心库 | 会合客户端与 `X25519` / `HKDF-SHA256` / `ChaCha20-Poly1305` / `Ed25519` 双向钉扎加密通道 |
+| `crates/ciri-platform` | 平台库 | 跨平台多屏采集（Linux `libpipewire-0.3`、Windows/macOS `xcap`）+ Linux Wayland Portal v2 会话/持久令牌/输入注入 |
+| `crates/ciri-wayland-grab` | 平台 FFI | 隔离的 Wayland 快捷键独占、指针约束与右 Ctrl 即时释放桥接 |
 
 ---
 
 ## 📚 相关文档
 
 - 📖 [产品与技术设计](docs/zireael/README.md)
+- 📡 [中继服务端完整部署与配置指南](docs/zireael/RELAY-DEPLOYMENT.zh-CN.md)
 - 📈 [工程进展表](docs/zireael/PROGRESS.md)
 - ✅ [验收清单](docs/zireael/ACCEPTANCE-2026-12-29.zh-CN.csv)
 - 🧪 [Liora UI 性能与上游 Issue 跟踪](docs/zireael/LIORA-PERF-NOTES.md)

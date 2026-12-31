@@ -1,15 +1,14 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/zr-access",
-    "crates/zr-media",
-    "crates/zr-relay",
-    "crates/zr-relay-server",
-    "crates/zr-wayland",
-    "crates/zr-wayland-grab",
-    "crates/zr-capture",
-    "crates/zr-cli",
-    "crates/zr-gpui",
+    "crates/ciri-access",
+    "crates/ciri-media",
+    "crates/ciri-transport",
+    "crates/ciri-platform",
+    "crates/ciri-wayland-grab",
+    "crates/ciri-relay",
+    "crates/ciri-cli",
+    "crates/ciri-desktop",
 ]
 
 [workspace.package]

@@ -10,16 +10,17 @@
 
 ## Project Layout
 
-* `` — Pure Rust 8-crate workspace (`unsafe_code = "forbid"`, `warnings = "deny"`):
-  * `crates/zr-gpui/` — Native desktop client (`zireael`) built with Zed's `gpui` (Vulkan/Blade + Wayland), in-process session engine, Bento workbench, LAN direct & relay connect, device book, `FileOnly` file transfer, policy center, and live Stage with floating Control Center.
-  * `crates/zr-cli/` — Cross-platform CLI (`zireael-cli`) for headless hosting, connecting, profile management, policy control, relay benchmarking, and automated E2E verification.
-  * `crates/zr-relay-server/` — Pure-Rust zero-throttling rendezvous + relay server (`zireael-relay`, 2.2 MB) replacing upstream `hbbs`/`hbbr` 1.1.16 while preserving 100% wire compatibility.
-  * `crates/zr-access/` — `UA-01`/`UA-02` capability intersection, fail-closed `0600` policy store, live revocation, and path-traversal/symlink-escape file whitelist guard (`files_guard`).
-  * `crates/zr-media/` — Low-latency OpenH264 P-frame + `exact_tiles_v1` 4K lossless dual-mode codec and session wire protocol (`wire.rs`).
-  * `crates/zr-relay/` — `hbbs`/`hbbr` 1.1.16 rendezvous + `X25519`/`HKDF-SHA256`/`ChaCha20-Poly1305`/`Ed25519` pinned secure channel.
-  * `crates/zr-wayland/` — Pure `zbus` XDG Desktop Portal `RemoteDesktop` v2 multi-monitor token persistence/rotation and input/axis injection.
-  * `crates/zr-capture/` — Pure `libpipewire-0.3` single-connection multi-monitor drop-stale capture with parallel BGRx→RGB24 normalization and event-driven wakeup.
-  * `scripts/` — `install-linux.sh`, `package-linux.sh`, `build-windows.sh`, `start-host-linux.sh`, `verify-docker-controller.sh`.
+* Pure Rust 8-crate workspace (`ciri-*` prefix, `unsafe_code = "forbid"`, `warnings = "deny"` except isolated `ciri-wayland-grab`):
+  * `crates/ciri-desktop/` — Native desktop client (`zireael`) built with Zed's `gpui` (Vulkan/Wayland, DirectX/Win32, Metal/Cocoa), in-process session engine, Bento workbench, LAN direct & relay connect, device book, `FileOnly` file transfer, policy center, and live Stage with floating Control Center.
+  * `crates/ciri-cli/` — Cross-platform CLI (`zireael-cli`) for headless hosting, connecting, profile management, policy control, relay benchmarking, and automated E2E verification.
+  * `crates/ciri-relay/` — Pure-Rust zero-throttling rendezvous + relay server (`zireael-relay`, ~2.2 MB).
+  * `crates/ciri-access/` — `UA-01`/`UA-02` capability intersection, fail-closed `0600` policy store, live revocation, and path-traversal/symlink-escape file whitelist guard (`files_guard`).
+  * `crates/ciri-media/` — Low-latency OpenH264 P-frame + `exact_tiles_v1` 4K lossless dual-mode codec and session wire protocol (`wire.rs`).
+  * `crates/ciri-transport/` — Rendezvous client + `X25519`/`HKDF-SHA256`/`ChaCha20-Poly1305`/`Ed25519` pinned secure channel.
+  * `crates/ciri-platform/` — Cross-platform multi-monitor capture (`libpipewire-0.3` on Linux, `xcap` on Windows/macOS) + Linux Wayland Portal `RemoteDesktop` v2 session/token persistence/rotation and input/axis injection.
+  * `crates/ciri-wayland-grab/` — Isolated Wayland shortcut-inhibit & pointer-confine FFI bridge.
+  * `deploy/` — Deployment templates (`deploy/relay/{Dockerfile,docker-compose.yml,.env.example,zireael-relay.service}`, `deploy/windows/Dockerfile`).
+  * `scripts/` — `deploy-relay.sh`, `install-linux.sh`, `package-linux.sh`, `build-windows.sh`, `start-host-linux.sh`, `verify-docker-controller.sh`.
 * `docs/zireael/` — Design docs, `compose.yaml` for isolated local `hbbs`/`hbbr`, `PROGRESS.md`, and acceptance CSVs.
 * `res/zireael.svg` — Application icon.
 * `.github/workflows/zireael-windows.yml` — Manual-only (`workflow_dispatch`) Windows MSVC build workflow.

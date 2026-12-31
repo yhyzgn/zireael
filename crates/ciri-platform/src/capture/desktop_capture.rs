@@ -1,0 +1,293 @@
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use xcap::Monitor;
+
+use super::frame::{normalize_to_rgb24_into, now_epoch_ms, CaptureError, LiveFrame, PixelFormat};
+
+#[derive(Clone, Debug)]
+pub struct DesktopMonitorInfo {
+    pub index: u32,
+    pub node_id: u32,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub pos_x: i32,
+    pub pos_y: i32,
+}
+
+pub fn enumerate_monitors() -> Result<Vec<DesktopMonitorInfo>, CaptureError> {
+    let monitors = Monitor::all()
+        .map_err(|e| CaptureError::Desktop(format!("enumerate monitors: {e}")))?;
+    let mut out = Vec::with_capacity(monitors.len());
+    for (idx, m) in monitors.into_iter().enumerate() {
+        let id = m.id().unwrap_or((idx + 1) as u32);
+        let name = m
+            .name()
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("display-{}", idx + 1));
+        let width = m.width().unwrap_or(0);
+        let height = m.height().unwrap_or(0);
+        let pos_x = m.x().unwrap_or(0);
+        let pos_y = m.y().unwrap_or(0);
+        if width == 0 || height == 0 {
+            continue;
+        }
+        out.push(DesktopMonitorInfo {
+            index: out.len() as u32,
+            node_id: id,
+            name,
+            width,
+            height,
+            pos_x,
+            pos_y,
+        });
+    }
+    if out.is_empty() {
+        return Err(CaptureError::Desktop(
+            "no active monitors detected (check OS screen recording permission)".into(),
+        ));
+    }
+    Ok(out)
+}
+
+#[derive(Default)]
+struct StreamSlot {
+    latest: Option<LiveFrame>,
+    last_good: Option<LiveFrame>,
+    error: Option<String>,
+    closed: bool,
+}
+
+/// Cross-platform (Windows & macOS) multi-monitor desktop capturer with drop-stale
+/// latest-frame semantics and event-driven wake callback matching `MultiPipeWireCapture`.
+pub struct MultiDesktopCapture {
+    stop: Arc<AtomicBool>,
+    active_idx: Arc<AtomicUsize>,
+    slots: Vec<Arc<Mutex<StreamSlot>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MultiDesktopCapture {
+    pub fn start_with_wake(
+        monitor_count: usize,
+        initial_active: usize,
+        on_frame: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Result<Self, CaptureError> {
+        if monitor_count == 0 {
+            return Err(CaptureError::Desktop("monitor_count must be > 0".into()));
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let active_idx = Arc::new(AtomicUsize::new(initial_active.min(monitor_count - 1)));
+        let slots: Vec<Arc<Mutex<StreamSlot>>> = (0..monitor_count)
+            .map(|_| Arc::new(Mutex::new(StreamSlot::default())))
+            .collect();
+
+        let stop_bg = Arc::clone(&stop);
+        let active_bg = Arc::clone(&active_idx);
+        let slots_bg: Vec<Arc<Mutex<StreamSlot>>> = slots.iter().map(Arc::clone).collect();
+
+        let thread = std::thread::Builder::new()
+            .name("zr-desktop-cap".into())
+            .spawn(move || {
+                if let Err(err) = run_capture_loop(&stop_bg, &active_bg, &slots_bg, on_frame) {
+                    let msg = err.to_string();
+                    for s in &slots_bg {
+                        if let Ok(mut g) = s.lock() {
+                            g.error = Some(msg.clone());
+                            g.closed = true;
+                        }
+                    }
+                } else {
+                    for s in &slots_bg {
+                        if let Ok(mut g) = s.lock() {
+                            g.closed = true;
+                        }
+                    }
+                }
+            })
+            .map_err(|e| CaptureError::Desktop(format!("spawn desktop capture thread: {e}")))?;
+
+        Ok(Self {
+            stop,
+            active_idx,
+            slots,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn set_active(&self, index: usize) {
+        if index < self.slots.len() {
+            self.active_idx.store(index, Ordering::Relaxed);
+        }
+    }
+
+    pub fn try_take_latest(&self, index: usize) -> Result<Option<LiveFrame>, CaptureError> {
+        let Some(slot) = self.slots.get(index) else {
+            return Err(CaptureError::Desktop(format!(
+                "invalid monitor index {index}"
+            )));
+        };
+        let mut guard = slot
+            .lock()
+            .map_err(|_| CaptureError::Desktop("capture slot mutex poisoned".into()))?;
+        if let Some(frame) = guard.latest.take() {
+            return Ok(Some(frame));
+        }
+        if let Some(ref err) = guard.error {
+            return Err(CaptureError::Desktop(err.clone()));
+        }
+        if guard.closed {
+            return Err(CaptureError::Timeout);
+        }
+        Ok(None)
+    }
+
+    pub fn last_good(&self, index: usize) -> Result<Option<LiveFrame>, CaptureError> {
+        let Some(slot) = self.slots.get(index) else {
+            return Ok(None);
+        };
+        let guard = slot
+            .lock()
+            .map_err(|_| CaptureError::Desktop("capture slot mutex poisoned".into()))?;
+        Ok(guard.last_good.clone())
+    }
+
+    pub fn stop(mut self) {
+        self.stop_inner();
+    }
+
+    fn stop_inner(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for MultiDesktopCapture {
+    fn drop(&mut self) {
+        self.stop_inner();
+    }
+}
+
+fn run_capture_loop(
+    stop: &Arc<AtomicBool>,
+    active_idx: &Arc<AtomicUsize>,
+    slots: &[Arc<Mutex<StreamSlot>>],
+    on_frame: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> Result<(), CaptureError> {
+    let mut monitors: Vec<Monitor> = Monitor::all()
+        .map_err(|e| CaptureError::Desktop(format!("enumerate monitors: {e}")))?
+        .into_iter()
+        .filter(|m| m.width().unwrap_or(0) > 0 && m.height().unwrap_or(0) > 0)
+        .collect();
+    if monitors.is_empty() {
+        return Err(CaptureError::Desktop("no active monitors available".into()));
+    }
+
+    let target_interval = Duration::from_millis(16);
+    let mut seq: u64 = 0;
+    let mut last_idx: usize = usize::MAX;
+    let mut prev_rgb: Option<Arc<Vec<u8>>> = None;
+    let mut buf_pool: Vec<Arc<Vec<u8>>> = Vec::with_capacity(4);
+    let mut consecutive_errors: u32 = 0;
+
+    while !stop.load(Ordering::Relaxed) {
+        let tick_start = Instant::now();
+        let idx = active_idx.load(Ordering::Relaxed).min(monitors.len() - 1);
+        if idx != last_idx {
+            last_idx = idx;
+            prev_rgb = None;
+        }
+
+        match monitors[idx].capture_image() {
+            Ok(rgba_img) => {
+                consecutive_errors = 0;
+                let width = rgba_img.width();
+                let height = rgba_img.height();
+                let raw = rgba_img.as_raw();
+                let stride = width.saturating_mul(4);
+                let mut recycled = buf_pool
+                    .iter()
+                    .position(|b| Arc::strong_count(b) == 1)
+                    .map(|pos| buf_pool.swap_remove(pos))
+                    .unwrap_or_else(|| Arc::new(Vec::new()));
+                let convert_ok = if let Some(rgb_vec) = Arc::get_mut(&mut recycled) {
+                    normalize_to_rgb24_into(
+                        raw,
+                        PixelFormat::Rgba,
+                        width,
+                        height,
+                        stride,
+                        rgb_vec,
+                    )
+                    .is_ok()
+                } else {
+                    false
+                };
+                if convert_ok {
+                    let unchanged = prev_rgb
+                        .as_ref()
+                        .is_some_and(|prev| prev.as_slice() == recycled.as_slice());
+                    if !unchanged {
+                        seq = seq.saturating_add(1);
+                        let rgb_arc = Arc::clone(&recycled);
+                        prev_rgb = Some(Arc::clone(&rgb_arc));
+                        let frame = LiveFrame {
+                            seq,
+                            captured_at_ms: now_epoch_ms(),
+                            format: PixelFormat::Rgba,
+                            width,
+                            height,
+                            rgb24: rgb_arc,
+                        };
+                        if let Some(slot) = slots.get(idx) {
+                            if let Ok(mut g) = slot.lock() {
+                                g.last_good = Some(frame.clone());
+                                g.latest = Some(frame);
+                            }
+                        }
+                        if let Some(cb) = &on_frame {
+                            cb();
+                        }
+                    }
+                }
+                if buf_pool.len() < 4 {
+                    buf_pool.push(recycled);
+                }
+            }
+            Err(err) => {
+                consecutive_errors = consecutive_errors.saturating_add(1);
+                if consecutive_errors >= 30 {
+                    // Re-enumerate monitors in case of display hot-plug or UAC desktop switch.
+                    if let Ok(refreshed) = Monitor::all() {
+                        let valid: Vec<Monitor> = refreshed
+                            .into_iter()
+                            .filter(|m| m.width().unwrap_or(0) > 0 && m.height().unwrap_or(0) > 0)
+                            .collect();
+                        if !valid.is_empty() {
+                            monitors = valid;
+                            consecutive_errors = 0;
+                            continue;
+                        }
+                    }
+                    return Err(CaptureError::Desktop(format!(
+                        "capture_image failed repeatedly: {err}"
+                    )));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+        }
+
+        let elapsed = tick_start.elapsed();
+        if elapsed < target_interval {
+            std::thread::sleep(target_interval - elapsed);
+        }
+    }
+
+    Ok(())
+}

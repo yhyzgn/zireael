@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/yhyzgn/zireael/blob/main/LICENCE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-18181B?style=flat-square" alt="License: AGPL-3.0-only"></a>
-  <img src="https://img.shields.io/badge/Rust-Pure_Rust_9--Crate-27272A?style=flat-square&logo=rust&logoColor=white" alt="Pure Rust">
+  <img src="https://img.shields.io/badge/Rust-Pure_Rust_8--Crate-27272A?style=flat-square&logo=rust&logoColor=white" alt="Pure Rust">
   <img src="https://img.shields.io/badge/UI-GPUI_Native_GPU-3F3F46?style=flat-square" alt="GPUI Native">
   <img src="https://img.shields.io/badge/Crypto-X25519_%2B_ChaCha20_%2B_Ed25519-52525B?style=flat-square" alt="E2E Encrypted">
   <img src="https://img.shields.io/badge/Relay-2.2_MB_%C2%B7_779_MB%2Fs-2E6F52?style=flat-square" alt="Zero-Throttle Relay">
@@ -162,7 +162,7 @@ sequenceDiagram
 | 📁 Encrypted Bidirectional File Transfer (`FileOnly` Host & Controller) | ✅ Full | ✅ Verified | 🛠️ Adapted |
 | 📋 Bidirectional Text Clipboard Sync | ✅ `wl-clipboard` / `xclip` | ✅ PowerShell UTF-8 | ✅ `pbpaste` / `pbcopy` |
 | 🛡️ Privacy Curtain, Idle Inhibit, Lock Screen, Autostart | ✅ Full | ✅ Implemented | ✅ Implemented |
-| 🎥 Host Screen Capture & Input Injection | ✅ **Portal v2 + PipeWire** | 🗺️ Planned (DXGI) | 🗺️ Planned (ScreenCaptureKit) |
+| 🎥 Host Screen Capture & Input Injection | ✅ **Portal v2 + PipeWire** | ✅ **xcap + SendInput** (implemented) | ✅ **xcap + CGEvent** (implemented) |
 
 ---
 
@@ -201,38 +201,81 @@ zireael
 
 ### 📡 Self-Hosted Relay Server (`zireael-relay`)
 
-```bash
-# Run directly (single ~2.2 MB binary)
-zireael-relay --advertise-relay <server-ip>:21117 --key <your-shared-key>
+#### 1. Generating the Shared Access Key (`ZR_RELAY_KEY`)
+`ZR_RELAY_KEY` is a pre-shared admission key verified in constant time to prevent unauthorized relay bandwidth abuse. Session payloads remain independently end-to-end encrypted (`X25519 + ChaCha20-Poly1305 + Ed25519`) so the relay never sees plaintext. Use a **32-byte (256-bit) random Base64 string** (leave empty only on trusted isolated LANs):
 
-# Or deploy via Docker Compose
-SR_ADVERTISE_RELAY=<server-ip>:21117 ZR_RELAY_KEY=<your-shared-key> \
-  docker compose -f docs/zireael/compose.zireael-relay.yaml up -d --build
+```bash
+# Built-in helper (auto-selects openssl / python3 / /dev/urandom)
+./scripts/deploy-relay.sh --gen-key
+
+# Linux / macOS
+openssl rand -base64 32
+
+# Cross-platform Python 3
+python3 -c 'import os, base64; print(base64.b64encode(os.urandom(32)).decode())'
 ```
+
+Windows PowerShell:
+```powershell
+$b = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b)
+```
+
+#### 2. One-Click Deployment (Open `21115/tcp`, `21116/tcp+udp`, `21117/tcp`)
+
+Use [`scripts/deploy-relay.sh`](scripts/deploy-relay.sh) and templates in [`deploy/relay/`](deploy/relay/) (auto-generates a 256-bit key if `--key` is omitted):
+
+```bash
+# Mode A: Docker Compose (recommended, writes 0600 deploy/relay/.env)
+./scripts/deploy-relay.sh --mode docker-compose --host <server-ip-or-domain>
+
+# Mode B: Standalone Docker container
+./scripts/deploy-relay.sh --mode docker-run --host <server-ip-or-domain>
+
+# Mode C: Linux bare-metal systemd service (/etc/zireael/relay.env)
+./scripts/deploy-relay.sh --mode systemd --host <server-ip-or-domain>
+
+# Mode D: Direct single binary (~2.2 MB, ideal for LAN/dev)
+./scripts/deploy-relay.sh --mode binary --host <server-ip-or-domain>
+```
+
+Verify connectivity and throughput from any client:
+```bash
+zireael-cli relay-check --server <host>:21116 --relay <host>:21117 --key "<shared-key>"
+zireael-cli relay-bench --server <host>:21116 --relay <host>:21117 --key "<shared-key>"
+```
+
+See [Relay Deployment Guide (zh-CN)](docs/zireael/RELAY-DEPLOYMENT.zh-CN.md) for the full firewall, environment variable, and operations reference.
+
+### 📂 User Data Directories (Isolated from Install Directory)
+
+Settings, Ed25519 keys, device books, policies, and logs are stored atomically (`0600`) in OS-standard user directories — never in the binary install directory:
+- **Linux**: `~/.local/state/zireael/` (respects `$XDG_STATE_HOME`)
+- **Windows**: `%LOCALAPPDATA%\zireael\`
+- **macOS**: `~/Library/Application Support/Zireael/`
 
 ---
 
 ## 📦 Workspace Architecture
 
-9-crate pure-Rust workspace (`warnings = "deny"`, `unsafe_code = "forbid"` across all crates except the isolated `zr-wayland-grab` FFI bridge):
+8-crate pure-Rust workspace (`ciri-*` prefix echoing Zireael / Ciri; global `warnings = "deny"`, `unsafe_code = "forbid"` across all crates except the isolated `ciri-wayland-grab` FFI bridge):
 
-| Crate | Responsibility |
-| :--- | :--- |
-| `crates/zr-gpui` | Native GPUI desktop client (`zireael`): Bento workbench, LAN direct/discovery & relay connect, device book, `FileOnly` transfer, privacy curtain, tray resident runtime, and Control Center |
-| `crates/zr-cli` | Headless CLI (`zireael-cli`) for hosting, connecting, profile import, policy control, and automated E2E benchmarks |
-| `crates/zr-relay-server` | Pure-Rust single-binary rendezvous + zero-throttling relay server (`zireael-relay`, ~2.2 MB) |
-| `crates/zr-access` | `UA-01`/`UA-02` capability intersection, fail-closed `0600` policy store, auth lockout, and `files_guard` symlink/path-traversal containment |
-| `crates/zr-media` | Dual-mode OpenH264 P-frame + `exact_tiles_v1` 4K lossless codec and session wire protocol |
-| `crates/zr-relay` | Rendezvous client + `X25519` / `HKDF-SHA256` / `ChaCha20-Poly1305` / `Ed25519` mutually pinned secure channel |
-| `crates/zr-wayland` | Pure `zbus` XDG Desktop Portal `RemoteDesktop` v2 multi-monitor token persistence/rotation and input injection |
-| `crates/zr-wayland-grab` | Isolated Wayland shortcut-inhibit, pointer-confine, and Right-Ctrl instant release bridge |
-| `crates/zr-capture` | Direct `libpipewire-0.3` single-connection multi-monitor drop-stale capture with parallel BGRx→RGB24 normalization |
+| Crate | Layer | Responsibility |
+| :--- | :---: | :--- |
+| `crates/ciri-desktop` | App (`zireael`) | Native GPUI desktop client: Bento workbench, LAN direct/discovery & relay connect, device book, `FileOnly` transfer, privacy curtain, tray resident runtime, and Control Center |
+| `crates/ciri-cli` | App (`zireael-cli`) | Headless CLI for hosting, connecting, profile import, policy control, and automated E2E benchmarks |
+| `crates/ciri-relay` | Server (`zireael-relay`) | Pure-Rust single-binary rendezvous + zero-throttling relay server (~2.2 MB, zero external deps) |
+| `crates/ciri-access` | Core Lib | `UA-01`/`UA-02` capability intersection, fail-closed `0600` policy store, auth lockout, and `files_guard` containment |
+| `crates/ciri-media` | Core Lib | Dual-mode OpenH264 P-frame + `exact_tiles_v1` 4K lossless codec and session wire protocol |
+| `crates/ciri-transport` | Core Lib | Rendezvous client + `X25519` / `HKDF-SHA256` / `ChaCha20-Poly1305` / `Ed25519` mutually pinned secure channel |
+| `crates/ciri-platform` | Platform Lib | Cross-platform multi-monitor capture (`libpipewire-0.3` on Linux, `xcap` on Windows/macOS) + Linux Wayland Portal v2 session/token/input |
+| `crates/ciri-wayland-grab` | Platform FFI | Isolated Wayland shortcut-inhibit, pointer-confine, and Right-Ctrl instant release bridge |
 
 ---
 
 ## 📚 Documentation
 
 - 📖 [Product & Technical Design (zh-CN)](docs/zireael/README.md)
+- 📡 [Relay Server Deployment & Configuration Guide (zh-CN)](docs/zireael/RELAY-DEPLOYMENT.zh-CN.md)
 - 📈 [Engineering Progress](docs/zireael/PROGRESS.md)
 - ✅ [Acceptance Checklist](docs/zireael/ACCEPTANCE-2026-12-29.zh-CN.csv)
 - 🧪 [Liora UI Performance & Upstream Notes](docs/zireael/LIORA-PERF-NOTES.md)

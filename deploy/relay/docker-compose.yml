@@ -1,0 +1,42 @@
+# Zireael pure-Rust zero-throttling rendezvous + relay server
+# Quick start:
+#   cp .env.example .env && chmod 600 .env
+#   # Edit SR_ADVERTISE_RELAY and ZR_RELAY_KEY (or use ../../scripts/deploy-relay.sh)
+#   docker compose up -d --build
+name: zireael-relay
+services:
+  zireael-relay:
+    build:
+      context: ../..
+      dockerfile: deploy/relay/Dockerfile
+      args:
+        RUST_IMAGE: "${RUST_IMAGE:-rust:1.85-bookworm}"
+        RUNTIME_IMAGE: "${RUNTIME_IMAGE:-debian:bookworm-slim}"
+        CARGO_MIRROR_INDEX: "${CARGO_MIRROR_INDEX:-}"
+    image: zireael-relay:local
+    container_name: zireael-relay
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ZR_RELAY_BIND: "${ZR_RELAY_BIND:-0.0.0.0}"
+      SR_RENDEZVOUS_PORT: "${SR_RENDEZVOUS_PORT:-21116}"
+      ZR_RELAY_PORT: "${ZR_RELAY_PORT:-21117}"
+      SR_ADVERTISE_RELAY: "${SR_ADVERTISE_RELAY:-}"
+      ZR_RELAY_KEY: "${ZR_RELAY_KEY:-}"
+      SR_PEER_TTL_SECS: "${SR_PEER_TTL_SECS:-90}"
+      SR_PENDING_RELAY_TTL_SECS: "${SR_PENDING_RELAY_TTL_SECS:-30}"
+      ZR_RELAY_BUF_KIB: "${ZR_RELAY_BUF_KIB:-256}"
+      SR_METRICS_INTERVAL_SECS: "${SR_METRICS_INTERVAL_SECS:-60}"
+    ports:
+      - "21115:21115/tcp"
+      - "21116:21116/tcp"
+      - "21116:21116/udp"
+      - "21117:21117/tcp"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/zireael-relay", "--healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 3s
