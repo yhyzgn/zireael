@@ -24,6 +24,10 @@ gpui = { version = "0.2.2", default-features = false }
 gpui_platform = { git = "https://github.com/yhyzgn/liora", rev = "743b465820bdfbea7a8105c98ef3dce9d12f01b6", default-features = false }
 hex.workspace = true
 image = { version = "0.25", default-features = false }
+# Blocked from switching to crates.io `"0.7.0"` until upstream `liora-components` fixes
+# `src/code_editor.rs:2008` (`include_str!("../../assets/liora/queries/.../highlights.scm")`
+# outside the published tarball); all `liora-*` crates must share the same source to avoid
+# duplicate `liora_core` crate graphs.
 liora-components = { git = "https://github.com/yhyzgn/liora", tag = "v0.7.0" }
 liora-core = { git = "https://github.com/yhyzgn/liora", tag = "v0.7.0" }
 liora-icons = { git = "https://github.com/yhyzgn/liora", tag = "v0.7.0" }

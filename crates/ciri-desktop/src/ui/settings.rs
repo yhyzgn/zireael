@@ -92,13 +92,13 @@ impl ZireaelApp {
                                     .text_base()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.neutral.text_1)
-                                    .child("服务器与局域网直连"),
+                                    .child("自建服务器配置"),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(theme.neutral.text_3)
-                                    .child("配置用于识别码连接与在线状态检测的自建服务器（留空时仅使用局域网直连）"),
+                                    .child("配置用于设备识别码连接与在线状态检测的自建中继服务器"),
                             ),
                     )
                     .child(zr_button(
@@ -174,21 +174,6 @@ impl ZireaelApp {
                                     .child("服务器访问密钥（选填）"),
                             )
                             .child(self.server_key_input.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .w(px(220.0))
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.neutral.text_2)
-                                    .child("局域网直连监听端口"),
-                            )
-                            .child(self.direct_port_input.clone()),
                     ),
             )
             .child(Divider::new())

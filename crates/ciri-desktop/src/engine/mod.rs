@@ -368,26 +368,16 @@ pub fn start_session(
             let ctrl_mailbox = mailbox.clone();
             let ctrl_wake = wake_tx.clone();
             let controller_task = tokio.spawn(async move {
-                let endpoint = if let Some(direct) = profile.direct.clone().filter(|s| !s.is_empty())
-                {
-                    push_notice(
-                        &ctrl_mailbox,
-                        &ctrl_wake,
-                        SessionNotice::Connecting(format!("正在局域网直连 {direct}...")),
-                    );
-                    ControllerEndpoint::Direct(direct)
-                } else {
-                    push_notice(
-                        &ctrl_mailbox,
-                        &ctrl_wake,
-                        SessionNotice::Connecting(format!("正在连接 {}...", profile.peer_id)),
-                    );
-                    ControllerEndpoint::Hbbs {
-                        hbbs: profile.hbbs.clone(),
-                        relay: profile.relay.clone(),
-                        relay_key: profile.relay_key.clone(),
-                        peer_id: profile.peer_id.clone(),
-                    }
+                push_notice(
+                    &ctrl_mailbox,
+                    &ctrl_wake,
+                    SessionNotice::Connecting(format!("正在连接 {}...", profile.peer_id)),
+                );
+                let endpoint = ControllerEndpoint::Hbbs {
+                    hbbs: profile.hbbs.clone(),
+                    relay: profile.relay.clone(),
+                    relay_key: profile.relay_key.clone(),
+                    peer_id: profile.peer_id.clone(),
                 };
                 if let Err(err) = run_controller(
                     endpoint,
@@ -486,16 +476,11 @@ pub fn start_file_only_session(
             let ctrl_mailbox = mailbox.clone();
             let ctrl_wake = wake_tx.clone();
             let controller_task = tokio.spawn(async move {
-                let endpoint = if let Some(direct) = profile.direct.clone().filter(|s| !s.is_empty())
-                {
-                    ControllerEndpoint::Direct(direct)
-                } else {
-                    ControllerEndpoint::Hbbs {
-                        hbbs: profile.hbbs.clone(),
-                        relay: profile.relay.clone(),
-                        relay_key: profile.relay_key.clone(),
-                        peer_id: profile.peer_id.clone(),
-                    }
+                let endpoint = ControllerEndpoint::Hbbs {
+                    hbbs: profile.hbbs.clone(),
+                    relay: profile.relay.clone(),
+                    relay_key: profile.relay_key.clone(),
+                    peer_id: profile.peer_id.clone(),
                 };
                 if let Err(err) = run_controller(
                     endpoint,

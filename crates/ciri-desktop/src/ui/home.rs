@@ -75,14 +75,16 @@ impl ZireaelApp {
         let host_footer_text = if host_running {
             let trimmed = status_raw.strip_prefix("就绪 · ").unwrap_or(status_raw);
             if trimmed.is_empty() {
-                format!("局域网 :{}", self.settings.direct_listen_port)
+                format!("服务器 {}", self.settings.server_addr)
             } else {
                 trimmed.to_owned()
             }
         } else if host_has_err {
             status_raw.to_owned()
+        } else if self.settings.has_relay_server() {
+            format!("中继服务器 {}", self.settings.server_addr)
         } else {
-            format!("局域网直连端口 :{}", self.settings.direct_listen_port)
+            "请先在设置中配置服务器地址".to_owned()
         };
         let host_footer_color = if host_has_err {
             theme.danger.base
@@ -357,7 +359,7 @@ impl ZireaelApp {
                                 div()
                                     .text_xs()
                                     .text_color(theme.neutral.text_3)
-                                    .child("输入对方识别码或局域网 IP:端口，回车即可连接"),
+                                    .child("输入对方机器识别码，回车即可连接"),
                             ),
                     )
                     .child(
@@ -370,7 +372,7 @@ impl ZireaelApp {
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.neutral.text_2)
-                                    .child("远端识别码或地址"),
+                                    .child("远端机器识别码"),
                             )
                             .child(self.quick_target_input.clone()),
                     )
@@ -451,10 +453,10 @@ impl ZireaelApp {
             .into_any_element()
         } else {
             status_pill(
-                "仅局域网直连模式",
-                theme.neutral.text_3,
-                theme.neutral.hover,
-                theme.neutral.text_3,
+                "未配置服务器",
+                theme.warning.suppl,
+                theme.warning.light_9,
+                theme.warning.base,
             )
             .into_any_element()
         };

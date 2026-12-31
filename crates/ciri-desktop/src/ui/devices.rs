@@ -211,19 +211,14 @@ impl ZireaelApp {
 
             let mut lan_col = div().flex().flex_col().gap(px(10.0)).w_full();
             for (idx, peer) in self.lan_peers.iter().enumerate() {
-                let direct_addr = peer.direct_addr();
-                let peer_id_fmt = if peer.device_id.is_empty() {
-                    direct_addr.clone()
-                } else {
-                    format!("{} · {}", format_device_id(&peer.device_id), direct_addr)
-                };
+                let peer_id_fmt = format_device_id(&peer.device_id);
                 let profile_ctrl = ConnectionProfile {
                     name: peer.hostname.clone(),
                     peer_id: peer.device_id.clone(),
-                    direct: Some(direct_addr.clone()),
-                    hbbs: String::new(),
-                    relay: String::new(),
-                    relay_key: String::new(),
+                    direct: None,
+                    hbbs: self.settings.server_addr.clone(),
+                    relay: self.settings.relay_addr.clone(),
+                    relay_key: self.settings.server_key.clone(),
                     password: String::new(),
                     peer_fp: String::new(),
                     favorite: false,

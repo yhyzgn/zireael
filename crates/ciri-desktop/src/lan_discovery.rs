@@ -20,12 +20,6 @@ pub struct DiscoveredLanPeer {
     pub listen_port: u16,
 }
 
-impl DiscoveredLanPeer {
-    pub fn direct_addr(&self) -> String {
-        format!("{}:{}", self.ip, self.listen_port)
-    }
-}
-
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum LanPacket {
@@ -205,7 +199,8 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].device_id, "111222333");
         assert_eq!(found[0].hostname, "studio-host");
-        assert_eq!(found[0].direct_addr(), "127.0.0.1:21199");
+        assert_eq!(found[0].ip, "127.0.0.1");
+        assert_eq!(found[0].listen_port, 21199);
 
         // Disabling passive discovery silences responder immediately without restart.
         discoverable.store(false, Ordering::Relaxed);

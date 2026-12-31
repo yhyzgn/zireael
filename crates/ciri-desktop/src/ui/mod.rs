@@ -168,7 +168,6 @@ pub struct ZireaelApp {
     pub(super) server_addr_input: Entity<Input>,
     pub(super) relay_addr_input: Entity<Input>,
     pub(super) server_key_input: Entity<Input>,
-    pub(super) direct_port_input: Entity<Input>,
     pub(super) fixed_pw_input: Entity<Input>,
     pub(super) privacy_text_input: Entity<Input>,
     pub(super) privacy_pin_input: Entity<Input>,
@@ -339,7 +338,7 @@ impl ZireaelApp {
         let quick_target_input = cx.new(|cx| {
             Input::new("", cx)
                 .id("quick-target-input")
-                .placeholder("例如 482 917 305 或 192.168.1.10:21199")
+                .placeholder("例如 482 917 305")
                 .clearable(true)
                 .on_enter(move |_input, _val, window, cx| {
                     let weak = weak_enter_target.clone();
@@ -410,11 +409,6 @@ impl ZireaelApp {
                 .id("server-key-input")
                 .placeholder("若服务器启用了密钥验证请填写")
                 .clearable(true)
-        });
-        let direct_port_input = cx.new(|cx| {
-            Input::new(settings.direct_listen_port.to_string(), cx)
-                .id("direct-port-input")
-                .placeholder("默认 21199")
         });
         let fixed_pw_input = cx.new(|cx| {
             Input::new("", cx)
@@ -932,7 +926,6 @@ impl ZireaelApp {
             server_addr_input,
             relay_addr_input,
             server_key_input,
-            direct_port_input,
             fixed_pw_input,
             privacy_text_input,
             privacy_pin_input,
@@ -1299,26 +1292,16 @@ impl ZireaelApp {
         let server_addr = self.server_addr_input.read(cx).value().trim().to_owned();
         let relay_addr = self.relay_addr_input.read(cx).value().trim().to_owned();
         let server_key = self.server_key_input.read(cx).value().trim().to_owned();
-        let port = self
-            .direct_port_input
-            .read(cx)
-            .value()
-            .trim()
-            .parse::<u16>()
-            .unwrap_or(self.settings.direct_listen_port);
 
         self.settings.server_addr = server_addr;
         self.settings.relay_addr = relay_addr;
         self.settings.server_key = server_key;
-        self.settings.direct_listen_port = port;
-        self.direct_port_input
-            .update(cx, |input, cx| input.set_value(port.to_string(), cx));
         self.persist_settings_and_sync(cx);
         log_info(
             "network",
             &format!(
-                "已更新网络配置 server={} relay={} direct_port={}",
-                self.settings.server_addr, self.settings.relay_addr, port
+                "已更新网络配置 server={} relay={}",
+                self.settings.server_addr, self.settings.relay_addr
             ),
         );
 
@@ -1406,7 +1389,16 @@ impl ZireaelApp {
     ) {
         let raw_target = self.quick_target_input.read(cx).value().trim().to_owned();
         if raw_target.is_empty() {
-            self.notify_error("请输入远端识别码或局域网地址", cx);
+            self.notify_error("请输入远端机器识别码", cx);
+            return;
+        }
+        if raw_target.contains(':') || raw_target.parse::<std::net::IpAddr>().is_ok() {
+            self.notify_error("仅支持通过机器识别码连接，请勿输入 IP 或端口号", cx);
+            return;
+        }
+        let peer_id = normalize_device_id(&raw_target);
+        if peer_id.is_empty() {
+            self.notify_error("请输入有效的远端机器识别码", cx);
             return;
         }
         let password = self.quick_password_input.read(cx).value().trim().to_owned();
@@ -1416,11 +1408,9 @@ impl ZireaelApp {
         }
         let custom_name = self.quick_name_input.read(cx).value().trim().to_owned();
 
-        let (direct_opt, peer_id) =
-            parse_quick_target(&raw_target, self.settings.direct_listen_port);
-        if direct_opt.is_none() && !self.settings.has_relay_server() {
+        if !self.settings.has_relay_server() {
             self.notify_error(
-                "未配置服务器地址，请先在「设置中心 → 网络」填写服务器或使用 IP:端口 直连",
+                "未配置服务器地址，请先在「设置中心 → 网络」填写自建服务器地址",
                 cx,
             );
             return;
@@ -1428,8 +1418,6 @@ impl ZireaelApp {
 
         let display_name = if !custom_name.is_empty() {
             custom_name
-        } else if let Some(ref addr) = direct_opt {
-            addr.clone()
         } else {
             ciri_access::format_device_id(&peer_id)
         };
@@ -1438,14 +1426,9 @@ impl ZireaelApp {
             .status
             .as_ref()
             .and_then(|s| {
-                let target_key = if !peer_id.is_empty() {
-                    peer_id.clone()
-                } else {
-                    direct_opt.clone().unwrap_or_default()
-                };
                 s.devices
                     .iter()
-                    .find(|d| d.device_key().eq_ignore_ascii_case(&target_key))
+                    .find(|d| d.device_key().eq_ignore_ascii_case(&peer_id))
                     .map(|d| d.peer_fp.clone())
             })
             .unwrap_or_default();
@@ -1457,7 +1440,7 @@ impl ZireaelApp {
             relay_key: self.settings.server_key.clone(),
             peer_id,
             peer_fp: existing_fp,
-            direct: direct_opt,
+            direct: None,
             password,
             favorite: false,
             last_connected_ms: now_epoch_ms(),
@@ -2298,7 +2281,11 @@ impl ZireaelApp {
         } else {
             ("未开启被控", theme.neutral.text_2)
         };
-        let host_detail = format!("· :{}", self.settings.direct_listen_port);
+        let host_detail = if self.settings.has_relay_server() {
+            format!("· {}", self.settings.server_addr)
+        } else {
+            "· 未配置服务器".to_owned()
+        };
         let host_hover = theme.neutral.hover;
         let host_item = StatusBarItem::custom(
             gpui::div()
@@ -2342,7 +2329,7 @@ impl ZireaelApp {
         } else if lan_count > 0 {
             format!("局域网发现 {lan_count} 台")
         } else {
-            "仅局域网直连".to_owned()
+            "未配置服务器".to_owned()
         };
         let net_item = sb_action_item(
             "sb-net",
@@ -2516,20 +2503,4 @@ fn make_switch(
                 let _ = weak.update(cx, |this, cx| on_toggle(this, checked, cx));
             })
     })
-}
-
-fn parse_quick_target(raw: &str, default_port: u16) -> (Option<String>, String) {
-    let trimmed = raw.trim();
-    if trimmed.contains(':') {
-        return (Some(trimmed.to_owned()), String::new());
-    }
-    if trimmed.parse::<std::net::Ipv4Addr>().is_ok() {
-        let port = if default_port == 0 {
-            21199
-        } else {
-            default_port
-        };
-        return (Some(format!("{trimmed}:{port}")), String::new());
-    }
-    (None, normalize_device_id(trimmed))
 }

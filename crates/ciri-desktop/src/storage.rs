@@ -351,10 +351,9 @@ impl ConnectionProfile {
     }
 
     pub fn validate(&self) -> Result<()> {
-        let has_direct = self.is_direct();
         let id = normalize_device_id(&self.peer_id);
-        if !has_direct && id.is_empty() {
-            bail!("请填写远端识别码（ID）或局域网直连地址");
+        if id.is_empty() {
+            bail!("请填写远端设备识别码（ID）");
         }
         if !self.peer_fp.trim().is_empty() {
             let _ = parse_fingerprint_hex(&self.peer_fp)?;

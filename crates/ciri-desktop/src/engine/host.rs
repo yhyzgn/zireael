@@ -825,84 +825,51 @@ pub(super) async fn run_combined_host(
     let host_fp_hex = ed25519_fingerprint_hex(&host_key.verifying_key());
     let policy_path = default_policy_path();
 
+    if !settings.has_relay_server() {
+        bail!("未配置可用服务器地址，请先在「设置 → 网络」填写服务器地址");
+    }
+
     let (incoming_tx, mut incoming_rx) = mpsc::channel::<(TcpStream, SceneKind)>(8);
     let mut bg_tasks = AbortOnDrop(Vec::new());
-    let mut modes = Vec::new();
 
-    if settings.direct_listen_port > 0 {
-        let bind_addr = format!("0.0.0.0:{}", settings.direct_listen_port);
-        if let Ok(listener) = TcpListener::bind(&bind_addr).await {
-            modes.push(format!("局域网 :{}", settings.direct_listen_port));
-            let tx = incoming_tx.clone();
-            bg_tasks.0.push(tokio::spawn(async move {
-                while let Ok((tcp, _)) = listener.accept().await {
-                    if tx.send((tcp, SceneKind::LanDirect)).await.is_err() {
+    let lan_bind = std::net::SocketAddr::from(([0, 0, 0, 0], crate::lan_discovery::LAN_DISCOVERY_PORT));
+    let lan_id = settings.device_id.clone();
+    let lan_host_name = crate::storage::os_hostname();
+    bg_tasks.0.push(tokio::spawn(async move {
+        crate::lan_discovery::run_lan_responder(lan_bind, lan_id, lan_host_name, 0, lan_discoverable)
+            .await;
+    }));
+
+    let client = HbbsClient::new(RelayConfig {
+        rendezvous_addr: settings.server_addr.clone(),
+        relay_addr: settings.relay_addr.clone(),
+        server_public_key: settings.server_key.clone(),
+        timeout: Duration::from_secs(10),
+    });
+    let device_id = settings.device_id.clone();
+    let host_uuid = uuid::Uuid::new_v4().as_bytes().to_vec();
+    let host_pk = host_key.verifying_key().to_bytes();
+    let tx = incoming_tx.clone();
+    bg_tasks.0.push(tokio::spawn(async move {
+        loop {
+            match client
+                .host_register_and_accept_relay(&device_id, &host_uuid, &host_pk, Duration::ZERO)
+                .await
+            {
+                Ok((_uuid, tcp)) => {
+                    if tx.send((tcp, SceneKind::Relay)).await.is_err() {
                         break;
                     }
                 }
-            }));
-
-            let hostname = std::env::var("HOSTNAME")
-                .or_else(|_| std::env::var("COMPUTERNAME"))
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| {
-                    std::fs::read_to_string("/etc/hostname")
-                        .ok()
-                        .map(|s| s.trim().to_owned())
-                        .filter(|s| !s.is_empty())
-                })
-                .unwrap_or_else(|| "zireael-host".into());
-            let disc_bind = std::net::SocketAddr::from((
-                [0, 0, 0, 0],
-                crate::lan_discovery::LAN_DISCOVERY_PORT,
-            ));
-            bg_tasks.0.push(tokio::spawn(crate::lan_discovery::run_lan_responder(
-                disc_bind,
-                settings.device_id.clone(),
-                hostname,
-                settings.direct_listen_port,
-                lan_discoverable,
-            )));
-        }
-    }
-
-    if settings.has_relay_server() {
-        modes.push("服务器在线".into());
-        let client = HbbsClient::new(RelayConfig {
-            rendezvous_addr: settings.server_addr.clone(),
-            relay_addr: settings.relay_addr.clone(),
-            server_public_key: settings.server_key.clone(),
-            timeout: Duration::from_secs(10),
-        });
-        let device_id = settings.device_id.clone();
-        let host_uuid = uuid::Uuid::new_v4().as_bytes().to_vec();
-        let host_pk = host_key.verifying_key().to_bytes();
-        let tx = incoming_tx.clone();
-        bg_tasks.0.push(tokio::spawn(async move {
-            loop {
-                match client
-                    .host_register_and_accept_relay(&device_id, &host_uuid, &host_pk, Duration::ZERO)
-                    .await
-                {
-                    Ok((_uuid, tcp)) => {
-                        if tx.send((tcp, SceneKind::Relay)).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => {
-                        tokio::time::sleep(Duration::from_secs(3)).await;
-                    }
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
                 }
             }
-        }));
-    }
+        }
+    }));
     drop(incoming_tx);
 
-    if modes.is_empty() {
-        bail!("未配置可用服务器地址且直连端口不可用");
-    }
-    let ready_summary = format!("就绪 · {}", modes.join(" · "));
+    let ready_summary = "就绪 · 服务器在线".to_owned();
 
     loop {
         let access_store = load_or_init_policy(&policy_path)?;

@@ -43,5 +43,7 @@ zune-jpeg = "0.4"
 unsafe_code = "forbid"
 warnings = "deny"
 
+# Required by crates.io `liora-* 0.7.0` (which uses Liora's maintained GPUI derivative
+# for explicit appearance readiness & 2-arg `on_window_closed`).
 [patch.crates-io]
 gpui = { git = "https://github.com/yhyzgn/liora", rev = "743b465820bdfbea7a8105c98ef3dce9d12f01b6" }
