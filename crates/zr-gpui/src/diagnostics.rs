@@ -355,6 +355,8 @@ mod tests {
             relay_addr: "127.0.0.1:21117".into(),
             server_key: "SUPER_SECRET_RELAY_KEY_NEVER_LEAK".into(),
             direct_listen_port: 21199,
+            lan_discovery_enabled: true,
+            lan_discoverable: true,
             allow_temp_password: true,
             rotate_temp_on_disconnect: false,
             fixed_password_enabled: false,

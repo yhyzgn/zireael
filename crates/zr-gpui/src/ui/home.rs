@@ -5,8 +5,7 @@ use liora_core::Config;
 use liora_icons_lucide::IconName;
 
 use super::widgets::{
-    BtnKind, BtnSize, bento_card, icon_badge, inset_panel, zr_button, meta_pill, page_header,
-    status_pill,
+    BtnKind, BtnSize, bento_card, inset_panel, zr_button, meta_pill, page_header, status_pill,
 };
 use super::{ZireaelApp, NavPage, SettingsTab};
 
@@ -106,7 +105,7 @@ impl ZireaelApp {
                 .child(zr_button(
                     "home-toggle-temp-vis",
                     &theme,
-                    BtnKind::Secondary,
+                    BtnKind::Ghost,
                     BtnSize::Compact,
                     Some(if show_temp {
                         IconName::EyeOff
@@ -122,7 +121,7 @@ impl ZireaelApp {
                 .child(zr_button(
                     "home-refresh-temp",
                     &theme,
-                    BtnKind::Secondary,
+                    BtnKind::Ghost,
                     BtnSize::Compact,
                     Some(IconName::RefreshCw),
                     "刷新",
@@ -133,7 +132,7 @@ impl ZireaelApp {
                 .child(zr_button(
                     "home-copy-temp",
                     &theme,
-                    BtnKind::Secondary,
+                    BtnKind::Ghost,
                     BtnSize::Compact,
                     Some(IconName::Copy),
                     "复制",
@@ -147,7 +146,7 @@ impl ZireaelApp {
             "home-toggle-host",
             &theme,
             if host_running {
-                BtnKind::Danger
+                BtnKind::DangerSoft
             } else {
                 BtnKind::Primary
             },
@@ -184,32 +183,20 @@ impl ZireaelApp {
                             .child(
                                 div()
                                     .flex()
-                                    .items_center()
-                                    .gap(px(12.0))
-                                    .child(icon_badge(
-                                        IconName::Shield,
-                                        theme.primary.light_9,
-                                        theme.primary.base,
-                                        36.0,
-                                    ))
+                                    .flex_col()
+                                    .gap(px(2.0))
                                     .child(
                                         div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(2.0))
-                                            .child(
-                                                div()
-                                                    .text_base()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(theme.neutral.text_1)
-                                                    .child("允许远端控制本机"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(theme.neutral.text_3)
-                                                    .child("将识别码与密码告知对方即可接入"),
-                                            ),
+                                            .text_size(px(15.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.neutral.text_1)
+                                            .child("允许远端控制本机"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.neutral.text_3)
+                                            .child("将识别码与密码告知对方即可接入"),
                                     ),
                             )
                             .child(host_pill),
@@ -240,7 +227,7 @@ impl ZireaelApp {
                                     .child(zr_button(
                                         "home-copy-id",
                                         &theme,
-                                        BtnKind::Secondary,
+                                        BtnKind::Ghost,
                                         BtnSize::Compact,
                                         Some(IconName::Copy),
                                         "复制",
@@ -357,32 +344,20 @@ impl ZireaelApp {
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .gap(px(12.0))
-                            .child(icon_badge(
-                                IconName::Monitor,
-                                theme.primary.light_9,
-                                theme.primary.base,
-                                36.0,
-                            ))
+                            .flex_col()
+                            .gap(px(2.0))
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_base()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.neutral.text_1)
-                                            .child("控制远端设备"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.neutral.text_3)
-                                            .child("输入对方识别码或局域网 IP:端口，回车即可连接"),
-                                    ),
+                                    .text_size(px(15.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.neutral.text_1)
+                                    .child("控制远端设备"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.neutral.text_3)
+                                    .child("输入对方识别码或局域网 IP:端口，回车即可连接"),
                             ),
                     )
                     .child(

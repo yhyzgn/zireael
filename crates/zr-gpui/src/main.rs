@@ -1,6 +1,8 @@
+mod brand_icon;
 mod diagnostics;
 mod engine;
 mod host_control;
+mod lan_discovery;
 mod privacy_curtain;
 mod storage;
 mod transfer;

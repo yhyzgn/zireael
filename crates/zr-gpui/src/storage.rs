@@ -32,6 +32,10 @@ pub struct AppSettings {
     #[serde(default = "default_direct_port")]
     pub direct_listen_port: u16,
     #[serde(default = "default_true")]
+    pub lan_discovery_enabled: bool,
+    #[serde(default = "default_true")]
+    pub lan_discoverable: bool,
+    #[serde(default = "default_true")]
     pub allow_temp_password: bool,
     #[serde(default = "default_true")]
     pub rotate_temp_on_disconnect: bool,
@@ -177,6 +181,8 @@ impl AppSettings {
                 .map(|p| p.relay_key.clone())
                 .unwrap_or_default(),
             direct_listen_port: default_direct_port(),
+            lan_discovery_enabled: true,
+            lan_discoverable: true,
             allow_temp_password: true,
             rotate_temp_on_disconnect: true,
             fixed_password_enabled: false,
@@ -231,6 +237,8 @@ impl AppSettings {
     /// Resets preference switches and display/privacy defaults to recommended values
     /// while preserving device ID, server coordinates, and any configured fixed password hash.
     pub fn reset_preferences_to_defaults(&mut self) {
+        self.lan_discovery_enabled = true;
+        self.lan_discoverable = true;
         self.allow_temp_password = true;
         self.rotate_temp_on_disconnect = true;
         self.fixed_password_enabled = self.fixed_password_hash.is_some();
@@ -991,6 +999,8 @@ mod tests {
             relay_addr: "172.16.103.126:21117".into(),
             server_key: "key==".into(),
             direct_listen_port: 21199,
+            lan_discovery_enabled: false,
+            lan_discoverable: false,
             allow_temp_password: false,
             rotate_temp_on_disconnect: false,
             fixed_password_enabled: false,

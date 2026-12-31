@@ -1,9 +1,10 @@
-use gpui::{Context, FontWeight, div, prelude::*, px};
+use gpui::{Context, FontWeight, div, img, prelude::*, px};
 use zr_access::FixedPasswordHash;
 use liora_components::{Divider, Image, ImageFit, ImageRadius, Preview};
 use liora_core::{Config, ThemeMode};
-use liora_icons::Icon;
 use liora_icons_lucide::IconName;
+
+use crate::brand_icon::brand_icon_render_image;
 
 use crate::diagnostics::{clear_logs, export_diagnostics_report, logs_dir, recent_log_count};
 use crate::engine::ConnectTarget;
@@ -74,7 +75,7 @@ impl ZireaelApp {
 
     fn render_settings_network(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Config>().theme.clone();
-        bento_card(&theme)
+        let server_card = bento_card(&theme)
             .gap(px(16.0))
             .child(
                 div()
@@ -222,7 +223,54 @@ impl ZireaelApp {
                             this.run_server_diag(cx);
                         }),
                     )),
+            );
+
+        let lan_card = bento_card(&theme)
+            .gap(px(4.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .pb(px(8.0))
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.neutral.text_1)
+                            .child("局域网设备发现"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.neutral.text_3)
+                            .child("独立控制主动扫描与被动可见性（UDP :21198，仅公布主机名、识别码与直连端口）"),
+                    ),
             )
+            .child(Divider::new())
+            .child(setting_row(
+                &theme,
+                IconName::Wifi,
+                "主动发现局域网设备",
+                "打开「设备列表 → 局域网」或点击刷新时，向同网段广播探测在线的飞燕设备",
+                self.sw_lan_discovery.clone(),
+            ))
+            .child(Divider::new())
+            .child(setting_row(
+                &theme,
+                IconName::Network,
+                "允许被局域网发现（被动响应）",
+                "开启被控服务时响应同网段探测；关闭后本机在局域网隐身，仅支持直连 IP 或识别码",
+                self.sw_lan_discoverable.clone(),
+            ));
+
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(px(16.0))
+            .child(server_card)
+            .child(lan_card)
     }
 
     fn render_settings_security(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1269,21 +1317,10 @@ impl ZireaelApp {
                                     .items_center()
                                     .gap(px(12.0))
                                     .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
+                                        img(brand_icon_render_image())
                                             .w(px(40.0))
                                             .h(px(40.0))
-                                            .rounded(px(12.0))
-                                            .bg(gpui::rgb(0x0C2934))
-                                            .border_1()
-                                            .border_color(gpui::rgba(0x34d39966))
-                                            .child(
-                                                Icon::new(IconName::Bird)
-                                                    .size_units(20.0)
-                                                    .color(gpui::rgb(0x6ee7b7).into()),
-                                            ),
+                                            .flex_shrink_0(),
                                     )
                                     .child(
                                         div()

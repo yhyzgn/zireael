@@ -11,6 +11,11 @@ ICON_DEST="$ICON_DIR/io.zireael.zireael.svg"
 if [[ "${1:-}" == "--uninstall" ]]; then
   rm -f "$BIN_DIR/zireael" "$BIN_DIR/zireael-cli" "$BIN_DIR/zireael-relay" "$DESKTOP_FILE" "$ICON_DEST"
   command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APP_DIR" || true
+rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/icon-cache.kcache" \
+      "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/icon-theme.cache" \
+      "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/.icon-theme.cache"
+command -v kbuildsycoca6 >/dev/null 2>&1 && kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
+command -v dbus-send >/dev/null 2>&1 && dbus-send --session --type=signal /KIconLoader org.kde.KIconLoader.iconChanged int32:0 >/dev/null 2>&1 || true
   echo "[zireael] uninstalled from $BIN_DIR and $APP_DIR"
   exit 0
 fi
@@ -49,6 +54,11 @@ Keywords=remote;desktop;wayland;pipewire;zireael;
 EOF
 
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APP_DIR" || true
+rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/icon-cache.kcache" \
+      "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/icon-theme.cache" \
+      "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/.icon-theme.cache"
+command -v kbuildsycoca6 >/dev/null 2>&1 && kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
+command -v dbus-send >/dev/null 2>&1 && dbus-send --session --type=signal /KIconLoader org.kde.KIconLoader.iconChanged int32:0 >/dev/null 2>&1 || true
 echo "[zireael] installed:"
 echo "  GUI     : $BIN_DIR/zireael"
 echo "  CLI     : $BIN_DIR/zireael-cli"

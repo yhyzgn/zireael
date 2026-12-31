@@ -1,8 +1,9 @@
-use gpui::{Context, FontWeight, div, prelude::*, px};
+use gpui::{Context, FontWeight, div, img, prelude::*, px};
 use zr_access::format_device_id;
 use liora_core::{Config, ThemeMode};
-use liora_icons::Icon;
 use liora_icons_lucide::IconName;
+
+use crate::brand_icon::brand_glyph_render_image;
 
 use super::widgets::{BtnKind, BtnSize, zr_button, sidebar_nav_row, status_dot};
 use super::{ZireaelApp, NavPage};
@@ -56,6 +57,7 @@ impl ZireaelApp {
                         this.nav = page;
                         if page == NavPage::Devices {
                             this.refresh_online_status(cx);
+                            this.refresh_lan_discovery(cx);
                         }
                         cx.notify();
                     }),
@@ -72,11 +74,11 @@ impl ZireaelApp {
                 let is_direct = dev.is_direct();
                 let online = self.device_online_state(&dev.peer_id);
                 let dot_color = if is_direct {
-                    theme.primary.base
+                    theme.info.suppl
                 } else if online == Some(true) {
                     theme.success.suppl
                 } else {
-                    theme.neutral.text_3.opacity(0.5)
+                    theme.neutral.text_3.opacity(0.45)
                 };
                 let sub_label = if is_direct {
                     dev.direct.clone().unwrap_or_default()
@@ -157,48 +159,26 @@ impl ZireaelApp {
             .px(px(12.0))
             .py(px(16.0))
             .gap(px(14.0))
-            // Brand header
+            // Minimalist single-row brand mark (borderless swallow glyph + title)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
-                    .px(px(8.0))
-                    .py(px(4.0))
+                    .gap(px(8.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(34.0))
-                            .h(px(34.0))
-                            .rounded(px(10.0))
-                            .bg(gpui::rgb(0x0C2934))
-                            .border_1()
-                            .border_color(gpui::rgba(0x34d39966))
-                            .child(
-                                Icon::new(IconName::Bird)
-                                    .size_units(18.0)
-                                    .color(gpui::rgb(0x6ee7b7).into()),
-                            ),
+                        img(brand_glyph_render_image(theme.name == "dark"))
+                            .w(px(20.0))
+                            .h(px(20.0))
+                            .flex_shrink_0(),
                     )
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_base()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(theme.neutral.text_1)
-                                    .child("飞燕"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.neutral.text_3)
-                                    .child("Zireael"),
-                            ),
+                            .text_size(px(15.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.neutral.text_1)
+                            .child("飞燕"),
                     ),
             )
             // Primary navigation
@@ -234,7 +214,7 @@ impl ZireaelApp {
                         .children(recent_els)
                     }),
             )
-            // Bottom footer: Local host pill + compact theme toggle
+            // Bottom footer: clean hairline-separated host status + theme toggle (no heavy box)
             .child(
                 div()
                     .flex()
@@ -242,12 +222,10 @@ impl ZireaelApp {
                     .justify_between()
                     .gap(px(8.0))
                     .w_full()
-                    .px(px(10.0))
-                    .py(px(10.0))
-                    .rounded(px(10.0))
-                    .bg(theme.neutral.hover)
-                    .border_1()
-                    .border_color(theme.neutral.border.opacity(0.6))
+                    .pt(px(12.0))
+                    .px(px(6.0))
+                    .border_t_1()
+                    .border_color(theme.neutral.divider)
                     .child(
                         div()
                             .id("side-local-pill")

@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsFd;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -590,6 +591,7 @@ pub fn start_lan_host(
     settings: AppSettings,
     auth: Arc<Mutex<HostAuthState>>,
     toggles: Arc<Mutex<HostPolicyToggles>>,
+    lan_discoverable: Arc<AtomicBool>,
     event_tx: async_channel::Sender<HostServiceEvent>,
 ) -> LanHostHandle {
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
@@ -597,7 +599,7 @@ pub fn start_lan_host(
         let _ = event_tx.try_send(HostServiceEvent::Status("正在上线，准备接受远端连接...".into()));
         let res = tokio::select! {
             _ = stop_rx => Ok(()),
-            r = run_combined_host(settings, auth, toggles, event_tx.clone()) => r,
+            r = run_combined_host(settings, auth, toggles, lan_discoverable, event_tx.clone()) => r,
         };
         match res {
             Ok(()) => {
@@ -1832,6 +1834,7 @@ async fn run_combined_host(
     settings: AppSettings,
     auth: Arc<Mutex<HostAuthState>>,
     toggles: Arc<Mutex<HostPolicyToggles>>,
+    lan_discoverable: Arc<AtomicBool>,
     event_tx: async_channel::Sender<HostServiceEvent>,
 ) -> Result<()> {
     let host_key = load_or_create_identity(&default_identity_path("host"))?;
@@ -1854,6 +1857,29 @@ async fn run_combined_host(
                     }
                 }
             }));
+
+            let hostname = std::env::var("HOSTNAME")
+                .or_else(|_| std::env::var("COMPUTERNAME"))
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    std::fs::read_to_string("/etc/hostname")
+                        .ok()
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or_else(|| "zireael-host".into());
+            let disc_bind = std::net::SocketAddr::from((
+                [0, 0, 0, 0],
+                crate::lan_discovery::LAN_DISCOVERY_PORT,
+            ));
+            bg_tasks.0.push(tokio::spawn(crate::lan_discovery::run_lan_responder(
+                disc_bind,
+                settings.device_id.clone(),
+                hostname,
+                settings.direct_listen_port,
+                lan_discoverable,
+            )));
         }
     }
 
@@ -2366,6 +2392,8 @@ mod tests {
             relay_addr: String::new(),
             server_key: String::new(),
             direct_listen_port: 21199,
+            lan_discovery_enabled: true,
+            lan_discoverable: true,
             allow_temp_password: true,
             rotate_temp_on_disconnect: true,
             fixed_password_enabled: true,

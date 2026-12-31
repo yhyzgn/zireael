@@ -28,6 +28,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist-win | Out-Null
           Copy-Item target\x86_64-pc-windows-msvc\release\zireael-cli.exe dist-win\zireael-cli.exe
           Copy-Item target\x86_64-pc-windows-msvc\release\zireael.exe dist-win\zireael.exe
+          Copy-Item res\zireael.ico dist-win\zireael.ico
           Compress-Archive -Path dist-win\* -DestinationPath zireael-windows-x64.zip
 
       - name: Upload artifact

@@ -12,7 +12,7 @@ use super::widgets::{
     BtnKind, BtnSize, bento_card, icon_badge, zr_button, meta_pill, page_header, segmented_bar,
     status_pill,
 };
-use super::{DeviceFilter, ZireaelApp, NavPage};
+use super::{DeviceFilter, NavPage, SettingsTab, ZireaelApp};
 
 impl ZireaelApp {
     pub(super) fn render_devices(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -26,82 +26,110 @@ impl ZireaelApp {
             .iter()
             .filter(|d| d.is_direct() || self.device_online_state(&d.peer_id) == Some(true))
             .count();
+        let lan_count = self.lan_peers.len();
 
         let filtered: Vec<_> = all_devices
             .into_iter()
             .filter(|d| match self.device_filter {
                 DeviceFilter::All => true,
                 DeviceFilter::Favorites => d.favorite,
+                DeviceFilter::Lan => false,
                 DeviceFilter::Online => {
                     d.is_direct() || self.device_online_state(&d.peer_id) == Some(true)
                 }
             })
             .collect();
 
-        let has_unremembered = filtered.iter().any(|d| d.password.is_empty());
+        let show_temp_pw_bar = if self.device_filter == DeviceFilter::Lan {
+            !self.lan_peers.is_empty()
+        } else {
+            filtered.iter().any(|d| d.password.is_empty())
+        };
+
+        let lan_tab_label = if lan_count > 0 {
+            format!("局域网 ({lan_count})")
+        } else {
+            "局域网".to_owned()
+        };
 
         let weak = cx.entity().downgrade();
         let filter_bar = segmented_bar(
             "dev-filter",
             &theme,
             vec![
-                (DeviceFilter::All, "全部".into()),
+                (DeviceFilter::All, "已保存".into()),
                 (DeviceFilter::Favorites, "收藏".into()),
+                (DeviceFilter::Lan, lan_tab_label.into()),
                 (DeviceFilter::Online, "在线".into()),
             ],
             self.device_filter,
             move |f, _w, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.device_filter = f;
+                    if f == DeviceFilter::Lan {
+                        this.refresh_lan_discovery(cx);
+                    }
                     cx.notify();
                 });
             },
         );
 
+        let is_lan_tab = self.device_filter == DeviceFilter::Lan;
         let refresh_btn = zr_button(
             "dev-refresh-online",
             &theme,
             BtnKind::Secondary,
             BtnSize::Compact,
             Some(IconName::RefreshCw),
-            if self.online_checking {
-                "检测中..."
+            if self.online_checking || self.lan_scanning {
+                "扫描中..."
+            } else if is_lan_tab {
+                "扫描局域网"
             } else {
-                "刷新在线状态"
+                "刷新状态"
             },
-            cx.listener(|this, _ev, _w, cx| {
+            cx.listener(move |this, _ev, _w, cx| {
+                if this.device_filter == DeviceFilter::Lan {
+                    if !this.settings.lan_discovery_enabled {
+                        this.notify_warning("已在「设置中心 → 网络」关闭主动发现局域网设备", cx);
+                        return;
+                    }
+                    this.refresh_lan_discovery(cx);
+                    this.notify_info("正在扫描同网段飞燕设备...", cx);
+                    return;
+                }
                 let has_devices = this
                     .status
                     .as_ref()
                     .is_some_and(|s| !s.devices.is_empty());
-                if !has_devices {
-                    this.notify_info("暂无需要检测的设备", cx);
-                    return;
+                if this.settings.lan_discovery_enabled {
+                    this.refresh_lan_discovery(cx);
                 }
-                if !this.settings.has_relay_server() {
-                    this.notify_warning("未配置服务器地址，无法检测在线状态", cx);
-                    return;
+                if has_devices && this.settings.has_relay_server() {
+                    this.refresh_online_status(cx);
+                    this.notify_info("正在刷新设备在线状态...", cx);
+                } else if !this.settings.lan_discovery_enabled && !has_devices {
+                    this.notify_info("暂无需要检测的已保存设备", cx);
+                } else if has_devices && !this.settings.has_relay_server() {
+                    this.notify_warning("未配置服务器地址，仅刷新局域网发现", cx);
+                } else {
+                    this.notify_info("正在扫描局域网设备...", cx);
                 }
-                this.refresh_online_status(cx);
-                this.notify_info("正在刷新设备在线状态...", cx);
             }),
         );
+
+        let subtitle = if total == 0 && lan_count == 0 {
+            "管理已保存的历史远端终端与同网段自动发现设备".to_owned()
+        } else {
+            format!("已保存 {total} 台历史远端（{online_count} 台在线）· 局域网发现 {lan_count} 台")
+        };
 
         let mut root = div()
             .flex()
             .flex_col()
             .w_full()
             .gap(px(16.0))
-            .child(page_header(
-                &theme,
-                "设备列表",
-                if total == 0 {
-                    "已连接或配置过的远端终端".to_owned()
-                } else {
-                    format!("共 {total} 台设备 · {online_count} 台在线")
-                },
-                None,
-            ))
+            .child(page_header(&theme, "设备列表", subtitle, None))
             // Unified 32px-aligned toolbar: Filter tabs on left, Refresh action on right
             .child(
                 div()
@@ -113,7 +141,7 @@ impl ZireaelApp {
                     .child(refresh_btn),
             );
 
-        if has_unremembered {
+        if show_temp_pw_bar {
             root = root.child(
                 bento_card(&theme)
                     .py(px(12.0))
@@ -132,14 +160,179 @@ impl ZireaelApp {
             );
         }
 
+        if self.device_filter == DeviceFilter::Lan {
+            if !self.settings.lan_discovery_enabled {
+                return root.child(
+                    bento_card(&theme)
+                        .py(px(48.0))
+                        .items_center()
+                        .gap(px(14.0))
+                        .child(
+                            Empty::new()
+                                .description("已关闭主动发现局域网设备（当前不会向同网段发送探测）"),
+                        )
+                        .child(zr_button(
+                            "dev-lan-open-settings",
+                            &theme,
+                            BtnKind::Primary,
+                            BtnSize::Regular,
+                            Some(IconName::Settings),
+                            "前往网络设置开启",
+                            cx.listener(|this, _ev, _w, cx| {
+                                this.open_settings_tab(SettingsTab::Network, cx);
+                            }),
+                        )),
+                );
+            }
+            if self.lan_peers.is_empty() {
+                return root.child(
+                    bento_card(&theme)
+                        .py(px(48.0))
+                        .items_center()
+                        .gap(px(14.0))
+                        .child(Empty::new().description(if self.lan_scanning {
+                            "正在扫描同网段在线的飞燕设备..."
+                        } else {
+                            "暂未发现同网段其他在线飞燕设备（目标机需开启被控并允许被发现）"
+                        }))
+                        .child(zr_button(
+                            "dev-lan-rescan",
+                            &theme,
+                            BtnKind::Secondary,
+                            BtnSize::Regular,
+                            Some(IconName::RefreshCw),
+                            "重新扫描局域网",
+                            cx.listener(|this, _ev, _w, cx| {
+                                this.refresh_lan_discovery(cx);
+                            }),
+                        )),
+                );
+            }
+
+            let mut lan_col = div().flex().flex_col().gap(px(10.0)).w_full();
+            for (idx, peer) in self.lan_peers.iter().enumerate() {
+                let direct_addr = peer.direct_addr();
+                let peer_id_fmt = if peer.device_id.is_empty() {
+                    direct_addr.clone()
+                } else {
+                    format!("{} · {}", format_device_id(&peer.device_id), direct_addr)
+                };
+                let profile_ctrl = ConnectionProfile {
+                    name: peer.hostname.clone(),
+                    peer_id: peer.device_id.clone(),
+                    direct: Some(direct_addr.clone()),
+                    hbbs: String::new(),
+                    relay: String::new(),
+                    relay_key: String::new(),
+                    password: String::new(),
+                    peer_fp: String::new(),
+                    favorite: false,
+                    last_connected_ms: 0,
+                };
+                let profile_file = profile_ctrl.clone();
+                let card = bento_card(&theme)
+                    .id(("lan-card", idx))
+                    .py(px(14.0))
+                    .px(px(18.0))
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(14.0))
+                            .min_w_0()
+                            .child(icon_badge(
+                                IconName::Network,
+                                theme.info.light_9,
+                                theme.info.base,
+                                38.0,
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(theme.neutral.text_1)
+                                                    .child(peer.hostname.clone()),
+                                            )
+                                            .child(status_pill(
+                                                "局域网发现",
+                                                theme.info.suppl,
+                                                theme.info.light_9,
+                                                theme.info.base,
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.neutral.text_3)
+                                            .child(peer_id_fmt),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(zr_button(
+                                ("lan-ctrl", idx),
+                                &theme,
+                                BtnKind::Primary,
+                                BtnSize::Compact,
+                                Some(IconName::Play),
+                                "远程控制",
+                                cx.listener(move |this, _ev, window, cx| {
+                                    this.connect_saved_device(
+                                        profile_ctrl.clone(),
+                                        false,
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ))
+                            .child(zr_button(
+                                ("lan-file", idx),
+                                &theme,
+                                BtnKind::Secondary,
+                                BtnSize::Compact,
+                                Some(IconName::Folder),
+                                "传文件",
+                                cx.listener(move |this, _ev, window, cx| {
+                                    this.connect_saved_device(
+                                        profile_file.clone(),
+                                        true,
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )),
+                    );
+                lan_col = lan_col.child(card);
+            }
+            return root.child(lan_col);
+        }
+
         if filtered.is_empty() {
             let owner = cx.entity().downgrade();
             let t_clone = theme.clone();
             let empty = Empty::new()
                 .description(if total == 0 {
-                    "暂无已连接的设备，成功连接过的远端终端会自动保存在这里"
+                    "暂无已保存的历史远端设备；连接成功后会自动保存在这里，或切换至「局域网」扫描同网段设备"
                 } else {
-                    "当前筛选条件下暂无设备"
+                    "当前筛选条件下暂无已保存设备"
                 })
                 .extra(move |_w, _cx| {
                     if total == 0 {
@@ -177,9 +370,9 @@ impl ZireaelApp {
             let presence_pill = if is_direct {
                 status_pill(
                     "局域网直连",
-                    theme.primary.base,
-                    theme.primary.light_9,
-                    theme.primary.base,
+                    theme.info.suppl,
+                    theme.info.light_9,
+                    theme.info.base,
                 )
             } else if online == Some(true) {
                 status_pill(
@@ -238,13 +431,17 @@ impl ZireaelApp {
                             } else {
                                 IconName::Laptop
                             },
-                            if online == Some(true) || is_direct {
-                                theme.primary.light_9
+                            if is_direct {
+                                theme.info.light_9
+                            } else if online == Some(true) {
+                                theme.success.light_9
                             } else {
                                 theme.neutral.hover
                             },
-                            if online == Some(true) || is_direct {
-                                theme.primary.base
+                            if is_direct {
+                                theme.info.base
+                            } else if online == Some(true) {
+                                theme.success.base
                             } else {
                                 theme.neutral.text_3
                             },

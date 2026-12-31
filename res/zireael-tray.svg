@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="title">
+  <title id="title">飞燕 · Zireael Tray</title>
+  <!-- Borderless full-bleed monochrome ink swallow glyph -->
+  <g transform="translate(64 64) scale(1.36) translate(-64 -64)">
+    <path d="M 104 33
+             C 86 36, 72 44, 60 55
+             C 53 42, 41 32, 25 28
+             C 32 44, 41 56, 53 64
+             L 26 91
+             C 42 84, 56 76, 68 67
+             C 82 56, 94 45, 104 33 Z"
+          fill="#18181B"/>
+    <path d="M 88 57
+             C 77 67, 65 77, 45 102
+             C 60 93, 76 80, 88 57 Z"
+          fill="#71717A"/>
+  </g>
+</svg>

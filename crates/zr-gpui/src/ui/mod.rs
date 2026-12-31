@@ -10,6 +10,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -72,6 +73,7 @@ pub(super) enum SettingsTab {
 pub(super) enum DeviceFilter {
     All,
     Favorites,
+    Lan,
     Online,
 }
 
@@ -178,14 +180,19 @@ pub struct ZireaelApp {
     pub(super) sw_auto_start_host: Entity<Switch>,
     pub(super) sw_tray_resident: Entity<Switch>,
     pub(super) sw_auto_start_login: Entity<Switch>,
+    pub(super) sw_lan_discovery: Entity<Switch>,
+    pub(super) sw_lan_discoverable: Entity<Switch>,
     pub(super) sw_trace_logging: Entity<Switch>,
 
     // Host & online presence state
     pub(super) status: Option<HostStatusSnapshot>,
     pub(super) online_map: HashMap<String, bool>,
     pub(super) online_checking: bool,
+    pub(super) lan_peers: Vec<crate::lan_discovery::DiscoveredLanPeer>,
+    pub(super) lan_scanning: bool,
     pub(super) diag_running: bool,
     pub(super) lan_host: Arc<Mutex<Option<LanHostHandle>>>,
+    pub(super) lan_discoverable: Arc<AtomicBool>,
     pub(super) lan_host_status: Option<String>,
     host_event_tx: async_channel::Sender<HostServiceEvent>,
     host_last_status: Arc<Mutex<Option<String>>>,
@@ -251,32 +258,41 @@ impl ZireaelApp {
         let ui_font = ui_font_family(cx);
 
         let settings = AppSettings::load_or_init();
-        let (lan_host, host_auth, host_toggles, host_event_tx, host_event_rx, host_last_status) =
-            if cx.has_global::<crate::tray::HostRuntimeGlobal>() {
-                let g = cx.global::<crate::tray::HostRuntimeGlobal>();
-                (
-                    g.lan_host.clone(),
-                    g.host_auth.clone(),
-                    g.host_toggles.clone(),
-                    g.event_tx.clone(),
-                    g.event_rx.clone(),
-                    g.last_status.clone(),
-                )
-            } else {
-                let fallback_pw = generate_temp_password();
-                let (tx, rx) = async_channel::bounded::<HostServiceEvent>(16);
-                (
-                    Arc::new(Mutex::new(None)),
-                    Arc::new(Mutex::new(HostAuthState::from_settings(
-                        &settings,
-                        fallback_pw,
-                    ))),
-                    Arc::new(Mutex::new(settings.to_policy_toggles())),
-                    tx,
-                    rx,
-                    Arc::new(Mutex::new(None)),
-                )
-            };
+        let (
+            lan_host,
+            host_auth,
+            host_toggles,
+            lan_discoverable,
+            host_event_tx,
+            host_event_rx,
+            host_last_status,
+        ) = if cx.has_global::<crate::tray::HostRuntimeGlobal>() {
+            let g = cx.global::<crate::tray::HostRuntimeGlobal>();
+            (
+                g.lan_host.clone(),
+                g.host_auth.clone(),
+                g.host_toggles.clone(),
+                g.lan_discoverable.clone(),
+                g.event_tx.clone(),
+                g.event_rx.clone(),
+                g.last_status.clone(),
+            )
+        } else {
+            let fallback_pw = generate_temp_password();
+            let (tx, rx) = async_channel::bounded::<HostServiceEvent>(16);
+            (
+                Arc::new(Mutex::new(None)),
+                Arc::new(Mutex::new(HostAuthState::from_settings(
+                    &settings,
+                    fallback_pw,
+                ))),
+                Arc::new(Mutex::new(settings.to_policy_toggles())),
+                Arc::new(AtomicBool::new(settings.lan_discoverable)),
+                tx,
+                rx,
+                Arc::new(Mutex::new(None)),
+            )
+        };
         let temp_password = host_auth
             .lock()
             .map(|g| g.temp_password.clone())
@@ -682,6 +698,43 @@ impl ZireaelApp {
             },
             cx,
         );
+        let sw_lan_discovery = make_switch(
+            "sw-lan-discovery",
+            settings.lan_discovery_enabled,
+            weak.clone(),
+            |this, checked, cx| {
+                this.settings.lan_discovery_enabled = checked;
+                this.persist_settings_and_sync(cx);
+                if checked {
+                    this.refresh_lan_discovery(cx);
+                    this.notify_info("已开启主动发现局域网设备", cx);
+                } else {
+                    this.lan_peers.clear();
+                    this.lan_scanning = false;
+                    this.notify_info("已关闭主动发现局域网设备（不再发送网段探测）", cx);
+                }
+            },
+            cx,
+        );
+        let sw_lan_discoverable = make_switch(
+            "sw-lan-discoverable",
+            settings.lan_discoverable,
+            weak.clone(),
+            |this, checked, cx| {
+                this.settings.lan_discoverable = checked;
+                this.lan_discoverable.store(checked, Ordering::Relaxed);
+                this.persist_settings_and_sync(cx);
+                this.notify_info(
+                    if checked {
+                        "已允许本机被同网段飞燕客户端发现（仅开启被控时响应）"
+                    } else {
+                        "已关闭局域网被动发现（本机将保持隐身，仅支持直连 IP 或识别码）"
+                    },
+                    cx,
+                );
+            },
+            cx,
+        );
         let sw_tray_resident = make_switch(
             "sw-tray-resident",
             settings.tray_resident,
@@ -885,12 +938,17 @@ impl ZireaelApp {
             sw_auto_start_host,
             sw_tray_resident,
             sw_auto_start_login,
+            sw_lan_discovery,
+            sw_lan_discoverable,
             sw_trace_logging,
             status: None,
             online_map: HashMap::new(),
             online_checking: false,
+            lan_peers: Vec::new(),
+            lan_scanning: false,
             diag_running: false,
             lan_host,
+            lan_discoverable,
             lan_host_status: initial_host_status,
             host_event_tx,
             host_last_status,
@@ -1091,6 +1149,12 @@ impl ZireaelApp {
             .update(cx, |sw, cx| sw.set_checked(s.tray_resident, cx));
         self.sw_auto_start_login
             .update(cx, |sw, cx| sw.set_checked(s.auto_start_on_login, cx));
+        self.sw_lan_discovery
+            .update(cx, |sw, cx| sw.set_checked(s.lan_discovery_enabled, cx));
+        self.sw_lan_discoverable
+            .update(cx, |sw, cx| sw.set_checked(s.lan_discoverable, cx));
+        self.lan_discoverable
+            .store(s.lan_discoverable, Ordering::Relaxed);
         self.sw_trace_logging
             .update(cx, |sw, cx| sw.set_checked(s.trace_logging, cx));
         self.privacy_text_input
@@ -1303,11 +1367,14 @@ impl ZireaelApp {
     }
 
     fn start_host_service(&mut self) {
+        self.lan_discoverable
+            .store(self.settings.lan_discoverable, Ordering::Relaxed);
         let handle = start_lan_host(
             &self.tokio,
             self.settings.clone(),
             self.host_auth.clone(),
             self.host_toggles.clone(),
+            self.lan_discoverable.clone(),
             self.host_event_tx.clone(),
         );
         if let Ok(mut guard) = self.lan_host.lock() {
@@ -1441,6 +1508,42 @@ impl ZireaelApp {
             }
         })
         .detach();
+    }
+
+    pub(super) fn refresh_lan_discovery(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.lan_discovery_enabled {
+            self.lan_peers.clear();
+            self.lan_scanning = false;
+            cx.notify();
+            return;
+        }
+        if self.lan_scanning {
+            return;
+        }
+        self.lan_scanning = true;
+        let self_id = self.settings.device_id.clone();
+        let tokio = self.tokio.clone();
+        let (tx, rx) = async_channel::bounded(1);
+        tokio.spawn(async move {
+            let peers = crate::lan_discovery::probe_lan_peers(
+                &self_id,
+                crate::lan_discovery::default_broadcast_target(),
+                Duration::from_millis(650),
+            )
+            .await;
+            let _ = tx.send(peers).await;
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(peers) = rx.recv().await {
+                let _ = this.update(cx, |view, cx| {
+                    view.lan_scanning = false;
+                    view.lan_peers = peers;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     pub(super) fn refresh_online_status(&mut self, cx: &mut Context<Self>) {
@@ -2183,10 +2286,17 @@ impl ZireaelApp {
                 ),
         );
 
-        let net_label = if self.online_checking {
+        let lan_count = self.lan_peers.len();
+        let net_label = if self.online_checking || self.lan_scanning {
             "检测在线状态...".to_owned()
         } else if self.settings.has_relay_server() {
-            format!("在线设备 {online_devs}/{total_devs}")
+            if lan_count > 0 {
+                format!("远端在线 {online_devs}/{total_devs} · 局域网 {lan_count}")
+            } else {
+                format!("远端在线 {online_devs}/{total_devs}")
+            }
+        } else if lan_count > 0 {
+            format!("局域网发现 {lan_count} 台")
         } else {
             "仅局域网直连".to_owned()
         };
@@ -2197,6 +2307,7 @@ impl ZireaelApp {
             net_label,
             cx.listener(|this, _ev, _w, cx| {
                 this.refresh_online_status(cx);
+                this.refresh_lan_discovery(cx);
             }),
         );
 

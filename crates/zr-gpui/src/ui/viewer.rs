@@ -430,9 +430,13 @@ impl ZireaelApp {
             ));
 
         let mut body = div()
+            .id("cc-popover-body")
             .flex()
             .flex_col()
-            .gap(px(14.0))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap(px(10.0))
             .w_full()
             .child(
                 div()
@@ -842,8 +846,8 @@ impl ZireaelApp {
             .child(zr_button(
                 "cc-disconnect",
                 &theme,
-                BtnKind::Danger,
-                BtnSize::Regular,
+                BtnKind::DangerSoft,
+                BtnSize::Compact,
                 Some(IconName::PowerOff),
                 "断开连接",
                 cx.listener(|this, _ev, window, cx| {
@@ -855,27 +859,17 @@ impl ZireaelApp {
         let card = div()
             .id("cc-popover-card")
             .w(px(408.0))
+            .max_h_full()
+            .overflow_hidden()
             .flex()
             .flex_col()
-            .gap(px(14.0))
-            .p(px(18.0))
+            .gap(px(10.0))
+            .p(px(16.0))
             .rounded(px(14.0))
             .bg(theme.neutral.card)
             .border_1()
             .border_color(theme.neutral.border)
             .shadow_lg()
-            .child(header)
-            .child(Divider::new())
-            .child(body)
-            .child(Divider::new())
-            .child(footer);
-
-        // Absolute overlay anchor with propagation guard so clicks never leak to remote desktop.
-        div()
-            .id("cc-popover-anchor")
-            .absolute()
-            .top(px(12.0))
-            .right(px(14.0))
             .on_mouse_down(MouseButton::Left, |_ev, _w, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_ev, _w, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Middle, |_ev, _w, cx| cx.stop_propagation())
@@ -884,6 +878,23 @@ impl ZireaelApp {
             .on_mouse_up(MouseButton::Middle, |_ev, _w, cx| cx.stop_propagation())
             .on_mouse_move(|_ev, _w, cx| cx.stop_propagation())
             .on_scroll(|_ev, _w, cx| cx.stop_propagation())
+            .child(header)
+            .child(Divider::new())
+            .child(body)
+            .child(Divider::new())
+            .child(footer);
+
+        // Bounded absolute overlay anchor: guarantees popover never overflows window height.
+        div()
+            .id("cc-popover-anchor")
+            .absolute()
+            .top(px(12.0))
+            .right(px(14.0))
+            .bottom(px(12.0))
+            .flex()
+            .flex_col()
+            .items_end()
+            .justify_start()
             .child(card)
     }
 

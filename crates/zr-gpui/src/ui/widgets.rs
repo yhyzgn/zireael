@@ -30,9 +30,9 @@ fn family_for_mode(
             hover,
             active,
             suppl,
-            light_9: base.opacity(0.18),
-            light_8: base.opacity(0.26),
-            light_7: base.opacity(0.34),
+            light_9: base.opacity(0.14),
+            light_8: base.opacity(0.22),
+            light_7: base.opacity(0.30),
         }
     } else {
         ColorFamily {
@@ -40,9 +40,9 @@ fn family_for_mode(
             hover,
             active,
             suppl,
-            light_9: base.blend(gpui::white().opacity(0.89)),
-            light_8: base.blend(gpui::white().opacity(0.80)),
-            light_7: base.blend(gpui::white().opacity(0.70)),
+            light_9: base.blend(gpui::white().opacity(0.92)),
+            light_8: base.blend(gpui::white().opacity(0.85)),
+            light_7: base.blend(gpui::white().opacity(0.76)),
         }
     }
 }
@@ -54,69 +54,119 @@ pub fn apply_zireael_theme(window: &mut Window, cx: &mut App, mode: ThemeMode) {
     let dark = cx.global::<Config>().theme.name == "dark";
     let theme = &mut cx.global_mut::<Config>().theme;
 
-    // Primary: Zireael Royal Blue (#2563EB, L=0.153 -> 5.17:1 white)
-    theme.primary = family_for_mode(
-        dark,
-        rgb_hsla(37, 99, 235),
-        rgb_hsla(29, 78, 216),
-        rgb_hsla(30, 64, 175),
-        rgb_hsla(59, 130, 246),
-    );
-    // Success: Rich Emerald Green (#15803D, L=0.159 -> 5.02:1 white)
-    theme.success = family_for_mode(
-        dark,
-        rgb_hsla(21, 128, 61),
-        rgb_hsla(22, 101, 52),
-        rgb_hsla(20, 83, 45),
-        rgb_hsla(22, 163, 74),
-    );
-    // Danger: Crisp Crimson Red (#DC2626, L=0.167 -> 4.83:1 white)
-    theme.danger = family_for_mode(
-        dark,
-        rgb_hsla(220, 38, 38),
-        rgb_hsla(185, 28, 28),
-        rgb_hsla(153, 27, 27),
-        rgb_hsla(239, 68, 68),
-    );
-    // Warning: Deep Amber (#B45309, L=0.159 -> 5.02:1 white)
-    theme.warning = family_for_mode(
-        dark,
-        rgb_hsla(180, 83, 9),
-        rgb_hsla(146, 64, 14),
-        rgb_hsla(120, 53, 15),
-        rgb_hsla(217, 119, 6),
-    );
-    // Info: Deep Sky Blue (#0369A1, L=0.127 -> 5.93:1 white)
-    theme.info = family_for_mode(
-        dark,
-        rgb_hsla(3, 105, 161),
-        rgb_hsla(7, 89, 133),
-        rgb_hsla(12, 74, 110),
-        rgb_hsla(2, 132, 199),
-    );
+    // Primary: Architectural Ink Monochrome (Light: #18181B ink; Dark: #F4F4F5 porcelain)
+    theme.primary = if dark {
+        family_for_mode(
+            true,
+            rgb_hsla(244, 244, 245),
+            rgb_hsla(228, 228, 231),
+            rgb_hsla(212, 212, 216),
+            rgb_hsla(161, 161, 170),
+        )
+    } else {
+        family_for_mode(
+            false,
+            rgb_hsla(24, 24, 27),
+            rgb_hsla(39, 39, 42),
+            rgb_hsla(9, 9, 11),
+            rgb_hsla(82, 82, 91),
+        )
+    };
+    // Success: Muted Pine / Sage (harmonizes softly with monochrome ink, WCAG-AA 6.1:1)
+    theme.success = if dark {
+        family_for_mode(
+            true,
+            rgb_hsla(95, 179, 140),
+            rgb_hsla(74, 158, 120),
+            rgb_hsla(58, 134, 100),
+            rgb_hsla(116, 194, 158),
+        )
+    } else {
+        family_for_mode(
+            false,
+            rgb_hsla(46, 111, 82),
+            rgb_hsla(36, 88, 65),
+            rgb_hsla(27, 67, 50),
+            rgb_hsla(61, 139, 104),
+        )
+    };
+    // Danger: Muted Carmine / Terracotta (refined destructive tone, WCAG-AA 5.4:1)
+    theme.danger = if dark {
+        family_for_mode(
+            true,
+            rgb_hsla(217, 102, 102),
+            rgb_hsla(198, 82, 82),
+            rgb_hsla(175, 66, 66),
+            rgb_hsla(228, 122, 122),
+        )
+    } else {
+        family_for_mode(
+            false,
+            rgb_hsla(181, 59, 59),
+            rgb_hsla(150, 46, 46),
+            rgb_hsla(122, 36, 36),
+            rgb_hsla(207, 85, 85),
+        )
+    };
+    // Warning: Warm Ochre / Sand-Amber (calm, editorial warning tone, WCAG-AA 5.1:1)
+    theme.warning = if dark {
+        family_for_mode(
+            true,
+            rgb_hsla(212, 154, 82),
+            rgb_hsla(194, 136, 66),
+            rgb_hsla(170, 116, 52),
+            rgb_hsla(224, 170, 104),
+        )
+    } else {
+        family_for_mode(
+            false,
+            rgb_hsla(154, 99, 36),
+            rgb_hsla(126, 80, 28),
+            rgb_hsla(99, 62, 21),
+            rgb_hsla(194, 130, 56),
+        )
+    };
+    // Info: Nordic Steel-Slate (subtle cool accent for LAN direct & links, WCAG-AA 7.2:1)
+    theme.info = if dark {
+        family_for_mode(
+            true,
+            rgb_hsla(110, 148, 184),
+            rgb_hsla(92, 130, 166),
+            rgb_hsla(76, 112, 148),
+            rgb_hsla(130, 166, 199),
+        )
+    } else {
+        family_for_mode(
+            false,
+            rgb_hsla(59, 91, 122),
+            rgb_hsla(47, 74, 100),
+            rgb_hsla(36, 57, 77),
+            rgb_hsla(84, 121, 158),
+        )
+    };
 
     if dark {
-        theme.neutral.body = rgb_hsla(11, 15, 25);
-        theme.neutral.card = rgb_hsla(18, 24, 38);
-        theme.neutral.modal = rgb_hsla(20, 27, 42);
-        theme.neutral.popover = rgb_hsla(22, 30, 46);
-        theme.neutral.hover = rgb_hsla(28, 38, 56);
-        theme.neutral.pressed = rgb_hsla(36, 48, 70);
-        theme.neutral.border = rgb_hsla(38, 50, 72);
-        theme.neutral.divider = rgb_hsla(34, 45, 65);
-        theme.neutral.text_1 = rgb_hsla(241, 245, 249);
-        theme.neutral.text_2 = rgb_hsla(203, 213, 225);
-        theme.neutral.text_3 = rgb_hsla(148, 163, 184);
+        theme.neutral.body = rgb_hsla(9, 9, 11);
+        theme.neutral.card = rgb_hsla(18, 18, 21);
+        theme.neutral.modal = rgb_hsla(22, 22, 26);
+        theme.neutral.popover = rgb_hsla(24, 24, 28);
+        theme.neutral.hover = rgb_hsla(34, 34, 39);
+        theme.neutral.pressed = rgb_hsla(46, 46, 52);
+        theme.neutral.border = rgb_hsla(39, 39, 42);
+        theme.neutral.divider = rgb_hsla(39, 39, 42);
+        theme.neutral.text_1 = rgb_hsla(244, 244, 245);
+        theme.neutral.text_2 = rgb_hsla(212, 212, 216);
+        theme.neutral.text_3 = rgb_hsla(161, 161, 170);
     } else {
-        theme.neutral.body = rgb_hsla(246, 248, 252);
+        theme.neutral.body = rgb_hsla(248, 248, 250);
         theme.neutral.card = rgb_hsla(255, 255, 255);
-        theme.neutral.hover = rgb_hsla(241, 245, 249);
-        theme.neutral.pressed = rgb_hsla(226, 232, 240);
-        theme.neutral.border = rgb_hsla(226, 232, 240);
-        theme.neutral.divider = rgb_hsla(226, 232, 240);
-        theme.neutral.text_1 = rgb_hsla(15, 23, 42);
-        theme.neutral.text_2 = rgb_hsla(51, 65, 85);
-        theme.neutral.text_3 = rgb_hsla(100, 116, 139);
+        theme.neutral.hover = rgb_hsla(243, 243, 246);
+        theme.neutral.pressed = rgb_hsla(233, 233, 238);
+        theme.neutral.border = rgb_hsla(234, 234, 239);
+        theme.neutral.divider = rgb_hsla(240, 240, 244);
+        theme.neutral.text_1 = rgb_hsla(24, 24, 27);
+        theme.neutral.text_2 = rgb_hsla(82, 82, 91);
+        theme.neutral.text_3 = rgb_hsla(128, 128, 138);
     }
 
     cx.refresh_windows();
@@ -129,7 +179,6 @@ pub enum BtnKind {
     Secondary,
     Ghost,
     SuccessSoft,
-    Danger,
     DangerSoft,
     WarningSoft,
 }
@@ -143,18 +192,24 @@ pub enum BtnSize {
 }
 
 fn btn_palette(theme: &Theme, kind: BtnKind) -> (Hsla, Hsla, Hsla, Hsla) {
+    let dark = theme.name == "dark";
+    let primary_fg = if dark {
+        rgb_hsla(24, 24, 27)
+    } else {
+        gpui::white()
+    };
     match kind {
         BtnKind::Primary => (
             theme.primary.base,
             theme.primary.hover,
-            gpui::white(),
+            primary_fg,
             theme.primary.base,
         ),
         BtnKind::PrimarySoft => (
             theme.primary.light_9,
             theme.primary.light_8,
             theme.primary.base,
-            theme.primary.base.opacity(0.32),
+            theme.primary.base.opacity(0.16),
         ),
         BtnKind::Secondary => (
             theme.neutral.card,
@@ -172,25 +227,19 @@ fn btn_palette(theme: &Theme, kind: BtnKind) -> (Hsla, Hsla, Hsla, Hsla) {
             theme.success.light_9,
             theme.success.light_8,
             theme.success.base,
-            theme.success.base.opacity(0.32),
-        ),
-        BtnKind::Danger => (
-            theme.danger.base,
-            theme.danger.hover,
-            gpui::white(),
-            theme.danger.base,
+            theme.success.base.opacity(0.20),
         ),
         BtnKind::DangerSoft => (
             theme.danger.light_9,
             theme.danger.light_8,
             theme.danger.base,
-            theme.danger.base.opacity(0.28),
+            theme.danger.base.opacity(0.20),
         ),
         BtnKind::WarningSoft => (
             theme.warning.light_9,
             theme.warning.light_8,
             theme.warning.base,
-            theme.warning.base.opacity(0.28),
+            theme.warning.base.opacity(0.20),
         ),
     }
 }
@@ -399,30 +448,27 @@ where
     row
 }
 
-/// Elevated Zireael Bento card with crisp 1px border, subtle shadow, and generous padding.
+/// Clean flat Bento card with whisper-thin hairline border and generous breathing space.
 pub fn bento_card(theme: &Theme) -> gpui::Div {
     div()
         .flex()
         .flex_col()
         .w_full()
-        .rounded(px(12.0))
+        .rounded(px(14.0))
         .bg(theme.neutral.card)
         .border_1()
         .border_color(theme.neutral.border)
-        .shadow_xs()
-        .p(px(20.0))
+        .p(px(24.0))
 }
 
-/// Recessed inset surface (used for Device ID, Temp Password, subtle info strips).
+/// Borderless soft tonal inset surface (zero box-in-box border clutter).
 pub fn inset_panel(theme: &Theme) -> gpui::Div {
     div()
         .flex()
         .flex_col()
         .w_full()
         .rounded(px(10.0))
-        .bg(theme.neutral.hover)
-        .border_1()
-        .border_color(theme.neutral.border.opacity(0.65))
+        .bg(theme.neutral.hover.opacity(0.72))
         .px(px(16.0))
         .py(px(14.0))
 }
@@ -447,8 +493,8 @@ pub fn page_header(
                 .gap(px(3.0))
                 .child(
                     div()
-                        .text_xl()
-                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(19.0))
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.neutral.text_1)
                         .child(title.into()),
                 )
@@ -462,7 +508,7 @@ pub fn page_header(
         .when_some(trailing, |row, el| row.child(el))
 }
 
-/// Full-width modern sidebar nav row with active accent bar, icon, label, and optional count badge.
+/// Minimalist full-width sidebar nav row with subtle tinted surface and crisp typography.
 pub fn sidebar_nav_row(
     id: (&'static str, u32),
     theme: &Theme,
@@ -472,20 +518,26 @@ pub fn sidebar_nav_row(
     active: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let dark = theme.name == "dark";
     let fg = if active {
-        theme.primary.base
+        theme.neutral.text_1
     } else {
-        theme.neutral.text_2
+        theme.neutral.text_3
     };
     let bg = if active {
-        theme.primary.light_9
+        theme.neutral.hover
     } else {
         gpui::transparent_black()
     };
     let hover_bg = if active {
-        theme.primary.light_8
+        theme.neutral.pressed
     } else {
         theme.neutral.hover
+    };
+    let active_badge_fg = if dark {
+        rgb_hsla(24, 24, 27)
+    } else {
+        gpui::white()
     };
 
     div()
@@ -494,7 +546,7 @@ pub fn sidebar_nav_row(
         .items_center()
         .justify_between()
         .w_full()
-        .h(px(36.0))
+        .h(px(34.0))
         .px(px(10.0))
         .rounded(px(8.0))
         .bg(bg)
@@ -505,19 +557,8 @@ pub fn sidebar_nav_row(
             div()
                 .flex()
                 .items_center()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .w(px(3.0))
-                        .h(px(16.0))
-                        .rounded_full()
-                        .bg(if active {
-                            theme.primary.base
-                        } else {
-                            gpui::transparent_black()
-                        }),
-                )
-                .child(Icon::new(icon).size_units(15.5).color(fg))
+                .gap(px(9.0))
+                .child(Icon::new(icon).size_units(15.0).color(fg))
                 .child(
                     div()
                         .text_size(px(13.0))
@@ -552,7 +593,7 @@ pub fn sidebar_nav_row(
                     .text_size(px(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if active {
-                        gpui::white()
+                        active_badge_fg
                     } else {
                         theme.neutral.text_3
                     })
@@ -575,7 +616,7 @@ pub fn icon_badge(icon: IconName, bg: Hsla, fg: Hsla, size_px: f32) -> impl Into
         .child(Icon::new(icon).size_units(size_px * 0.5).color(fg))
 }
 
-/// Clean horizontal setting row inside a Bento settings card.
+/// Clean horizontal setting row inside a Bento settings card (naked icon, zero box clutter).
 pub fn setting_row(
     theme: &Theme,
     icon: IconName,
@@ -589,7 +630,7 @@ pub fn setting_row(
         .justify_between()
         .gap(px(16.0))
         .w_full()
-        .py(px(10.0))
+        .py(px(11.0))
         .child(
             div()
                 .flex()
@@ -597,12 +638,11 @@ pub fn setting_row(
                 .gap(px(12.0))
                 .flex_1()
                 .min_w_0()
-                .child(icon_badge(
-                    icon,
-                    theme.neutral.hover,
-                    theme.neutral.text_2,
-                    32.0,
-                ))
+                .child(
+                    Icon::new(icon)
+                        .size_units(16.0)
+                        .color(theme.neutral.text_3),
+                )
                 .child(
                     div()
                         .flex()

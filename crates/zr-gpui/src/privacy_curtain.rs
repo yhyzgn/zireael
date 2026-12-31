@@ -174,7 +174,7 @@ impl Render for PrivacyCurtainView {
             .id("privacy-curtain-root")
             .relative()
             .size_full()
-            .bg(rgb(0x070D19))
+            .bg(rgb(0x09090B))
             .overflow_hidden()
             .when_some(self.ui_font.clone(), |el, font| el.font_family(font))
             .track_focus(&self.focus_handle)
@@ -213,7 +213,7 @@ impl Render for PrivacyCurtainView {
                         .w(px(640.0))
                         .h(px(640.0))
                         .rounded_full()
-                        .bg(rgba(0x2563EB28))
+                        .bg(rgba(0xFFFFFF12))
                         .with_animation(
                             "privacy-aurora-1",
                             Animation::new(Duration::from_secs(6)).repeat(),
@@ -231,7 +231,7 @@ impl Render for PrivacyCurtainView {
                         .w(px(600.0))
                         .h(px(600.0))
                         .rounded_full()
-                        .bg(rgba(0x0EA5E920))
+                        .bg(rgba(0xA1A1AA10))
                         .with_animation(
                             "privacy-aurora-2",
                             Animation::new(Duration::from_secs(8)).repeat(),
@@ -417,12 +417,12 @@ impl Render for PrivacyCurtainView {
             };
 
             let submit_bg = if has_input {
-                rgba(0x2563EBF2)
+                rgba(0x27272AF2)
             } else {
                 rgba(0xFFFFFF26)
             };
             let submit_hover = if has_input {
-                rgba(0x1D4ED8FF)
+                rgba(0x3F3F46FF)
             } else {
                 rgba(0xFFFFFF40)
             };

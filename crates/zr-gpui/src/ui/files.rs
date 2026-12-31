@@ -139,7 +139,7 @@ impl ZireaelApp {
                                     .color(if is_dir {
                                         theme.warning.suppl
                                     } else {
-                                        theme.primary.base
+                                        theme.info.suppl
                                     }),
                                 )
                                 .child(
@@ -234,7 +234,7 @@ impl ZireaelApp {
                                     .color(if is_dir {
                                         theme.warning.suppl
                                     } else {
-                                        theme.primary.base
+                                        theme.info.suppl
                                     }),
                                 )
                                 .child(
