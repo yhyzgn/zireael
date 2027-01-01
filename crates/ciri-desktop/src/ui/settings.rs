@@ -2,6 +2,7 @@ use gpui::{Context, FontWeight, div, img, prelude::*, px};
 use ciri_access::FixedPasswordHash;
 use liora_components::{Divider, Image, ImageFit, ImageRadius, Preview};
 use liora_core::{Config, ThemeMode};
+use liora_icons::Icon;
 use liora_icons_lucide::IconName;
 
 use crate::brand_icon::brand_icon_render_image;
@@ -170,17 +171,23 @@ impl ZireaelApp {
                             .child(self.relay_addr_input.clone()),
                     ),
             )
-            .child(
+            .child({
+                let live_server_addr = self.server_addr_input.read(cx).value();
+                let live_relay_addr = self.relay_addr_input.read(cx).value();
+                let live_server_key = self.server_key_input.read(cx).value();
+                let warn_public_no_key = live_server_key.trim().is_empty()
+                    && (crate::storage::is_public_server_addr(&live_server_addr)
+                        || crate::storage::is_public_server_addr(&live_relay_addr));
                 div()
                     .flex()
-                    .flex_row()
-                    .gap(px(16.0))
+                    .flex_col()
+                    .gap(px(8.0))
                     .w_full()
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .flex_1()
+                            .w_full()
                             .min_w_0()
                             .gap(px(6.0))
                             .child(
@@ -188,11 +195,38 @@ impl ZireaelApp {
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.neutral.text_2)
-                                    .child("服务器访问密钥（选填）"),
+                                    .child("服务器访问密钥（公网必填）"),
                             )
                             .child(self.server_key_input.clone()),
-                    ),
-            )
+                    )
+                    .when(warn_public_no_key, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .px(px(12.0))
+                                .py(px(8.0))
+                                .rounded(px(8.0))
+                                .bg(theme.warning.light_9)
+                                .border_1()
+                                .border_color(theme.warning.base.opacity(0.35))
+                                .child(
+                                    Icon::new(IconName::Shield)
+                                        .size_units(14.0)
+                                        .color(theme.warning.base),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(theme.warning.base)
+                                        .child("检测到非局域网服务器地址但未填写访问密钥：服务端默认要求配置 ZR_RELAY_KEY，公网切勿留空以免中继带宽被他人滥用。"),
+                                ),
+                        )
+                    })
+            })
             .child(Divider::new())
             .child(
                 div()

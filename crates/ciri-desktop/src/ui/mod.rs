@@ -422,7 +422,7 @@ impl ZireaelApp {
         let server_key_input = cx.new(|cx| {
             Input::new(settings.server_key.clone(), cx)
                 .id("server-key-input")
-                .placeholder("若服务器启用了密钥验证请填写")
+                .placeholder("与服务端 ZR_RELAY_KEY 保持一致（公网必填，内网免密钥可留空）")
                 .clearable(true)
         });
         let fixed_pw_input = cx.new(|cx| {
@@ -1443,6 +1443,10 @@ impl ZireaelApp {
             ),
         );
 
+        let warn_public_no_key = self.settings.server_key.is_empty()
+            && (crate::storage::is_public_server_addr(&self.settings.server_addr)
+                || crate::storage::is_public_server_addr(&self.settings.relay_addr));
+
         if self.is_host_running() {
             if let Ok(mut guard) = self.lan_host.lock() {
                 if let Some(old) = guard.take() {
@@ -1450,7 +1454,19 @@ impl ZireaelApp {
                 }
             }
             self.start_host_service();
-            self.notify_success("网络配置已保存，并已重连服务器", cx);
+            if warn_public_no_key {
+                self.notify_warning(
+                    "网络配置已保存，但公网地址未填写访问密钥，强烈建议配置 ZR_RELAY_KEY",
+                    cx,
+                );
+            } else {
+                self.notify_success("网络配置已保存，并已重连服务器", cx);
+            }
+        } else if warn_public_no_key {
+            self.notify_warning(
+                "网络配置已保存，但公网地址未填写访问密钥，强烈建议配置 ZR_RELAY_KEY",
+                cx,
+            );
         } else {
             self.notify_success("网络配置已保存", cx);
         }

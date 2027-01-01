@@ -690,6 +690,69 @@ const SERVER_SHARE_PREFIX: &str = "zr1:";
 const SERVER_SHARE_MAGIC: [u8; 4] = *b"ZRC1";
 const SERVER_SHARE_VERSION: u8 = 1;
 
+/// Returns `true` when `addr` looks like a public/non-LAN server endpoint (public IP or public
+/// domain name), so the UI can warn the user if no shared server access key is configured.
+pub fn is_public_server_addr(addr: &str) -> bool {
+    let trimmed = addr.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let without_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    let authority = without_scheme
+        .split('/')
+        .next()
+        .unwrap_or(without_scheme)
+        .trim();
+    if authority.is_empty() {
+        return false;
+    }
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(rest)
+    } else if authority.matches(':').count() == 1 {
+        authority.split(':').next().unwrap_or(authority)
+    } else {
+        authority
+    };
+    let host = host.trim().trim_end_matches('.');
+    if host.is_empty() {
+        return false;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                let oct = v4.octets();
+                let is_cgnat = oct[0] == 100 && (oct[1] & 0xc0) == 64;
+                !(v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || is_cgnat)
+            }
+            std::net::IpAddr::V6(v6) => {
+                let seg0 = v6.segments()[0];
+                let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
+                let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+                !(v6.is_loopback() || v6.is_unspecified() || is_unique_local || is_link_local)
+            }
+        };
+    }
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost"
+        || !lower.contains('.')
+        || lower.ends_with(".local")
+        || lower.ends_with(".lan")
+        || lower.ends_with(".home")
+        || lower.ends_with(".internal")
+        || lower.ends_with(".localhost")
+    {
+        return false;
+    }
+    true
+}
+
 /// Built-in shareable server configuration payload encoded as a `zr1:<base64url>` token.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerConfigShare {
@@ -1373,5 +1436,23 @@ mod tests {
         let tampered_str = String::from_utf8(tampered).unwrap();
         assert!(decode_server_config_code(&tampered_str).is_err());
         assert!(decode_server_config_code(&code[..12]).is_err());
+    }
+
+    #[test]
+    fn classifies_lan_and_public_server_addresses() {
+        assert!(!is_public_server_addr(""));
+        assert!(!is_public_server_addr("127.0.0.1:21116"));
+        assert!(!is_public_server_addr("10.10.0.89:21116"));
+        assert!(!is_public_server_addr("192.168.1.10:21117"));
+        assert!(!is_public_server_addr("172.16.103.126:21116"));
+        assert!(!is_public_server_addr("100.64.0.5:21116"));
+        assert!(!is_public_server_addr("localhost:21116"));
+        assert!(!is_public_server_addr("nas.local:21116"));
+        assert!(!is_public_server_addr("[::1]:21116"));
+        assert!(!is_public_server_addr("[fd00::1]:21116"));
+
+        assert!(is_public_server_addr("203.0.113.10:21116"));
+        assert!(is_public_server_addr("relay.example.com:21117"));
+        assert!(is_public_server_addr("[2001:db8::1]:21116"));
     }
 }

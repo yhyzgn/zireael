@@ -10,7 +10,7 @@
 - **作用**：共享密钥是中继服务端的**准入凭据**（Pre-Shared Access Key）。主控端与被控端在向服务端发起中继配对时，服务端会以恒定时间比对（`verify_access_key_ct`）校验客户端携带的密钥，防止陌生人白嫖或滥用你的自建中继带宽。
 - **与端到端加密的关系**：共享密钥**仅用于中继准入**，不参与端到端业务数据加密。实际桌面画面、键鼠与文件数据均由主控端与被控端通过 `X25519 + HKDF-SHA256 + ChaCha20-Poly1305 + Ed25519` 双向钉扎端到端加密，**即使拥有共享密钥，中继服务端全程也无法解密任何明文**。
 - **格式说明**：本质上是任意高熵随机字符串，推荐使用 **32 字节（256-bit）随机数的标准 Base64 编码（44 个字符）**。
-- **开放模式**：若 `ZR_RELAY_KEY` 留空，服务端将允许无密钥连接（**仅限受信任的隔离局域网**，公网部署强烈建议始终配置强密钥）。
+- **默认强制鉴权（Fail-Closed）**：`zireael-relay` 默认要求必须配置非空 `ZR_RELAY_KEY`（`--key`），未配置将直接拒绝启动；仅在受信任的隔离局域网测试时，才可显式附加 `--allow-no-key`（或 `ZR_RELAY_ALLOW_NO_KEY=true`）允许无密钥启动。
 
 ### 1.2 如何生成共享密钥
 
@@ -170,7 +170,8 @@ zireael-relay \
 | `SR_RENDEZVOUS_PORT` | `--rendezvous-port` | `21116` | 会合端口（TCP+UDP）；在线探测自动使用 `N - 1`（`21115`） |
 | `ZR_RELAY_PORT` | `--relay-port` | `21117` | 加密中继 TCP 端口 |
 | `SR_ADVERTISE_RELAY` | `--advertise-relay` | *(空)* | 广播给客户端的外部可达 `IP/域名:端口`（**NAT/公网必填**） |
-| `ZR_RELAY_KEY` | `--key` | *(空)* | 共享访问密钥（强烈建议公网必填，256-bit Base64） |
+| `ZR_RELAY_KEY` | `--key` | *(必填)* | 共享访问密钥（默认强制必填，256-bit Base64） |
+| `ZR_RELAY_ALLOW_NO_KEY` | `--allow-no-key` | `false` | 显式允许无密钥启动（**仅限隔离局域网测试**） |
 | `SR_PEER_TTL_SECS` | `--peer-ttl-secs` | `90` | 设备注册租约有效期（秒，最小 10） |
 | `SR_PENDING_RELAY_TTL_SECS` | `--pending-relay-ttl-secs` | `30` | 未配对中继会话等待超时（秒，最小 5） |
 | `ZR_RELAY_BUF_KIB` | `--relay-buf-kib` | `256` | 每方向双向转发缓冲区大小（KiB，范围 `16..=4096`） |
