@@ -365,7 +365,13 @@ pub(super) async fn run_controller(
             ctrl_clip_tracker.record_remote(&initial);
         }
     }
-    let clip_poll_ms = if cfg!(target_os = "linux") { 400 } else { 650 };
+    let clip_poll_ms = if cfg!(target_os = "windows") {
+        150
+    } else if cfg!(target_os = "linux") {
+        400
+    } else {
+        650
+    };
     let clip_trigger = Arc::new(tokio::sync::Notify::new());
     let (clip_ev_tx, mut clip_ev_rx) = mpsc::unbounded_channel::<LocalClipEvent>();
     let clip_bg_task = if !file_only {
@@ -373,10 +379,17 @@ pub(super) async fn run_controller(
         Some(tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(clip_poll_ms));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut last_seq = ciri_wayland_grab::clipboard_sequence_number();
             loop {
-                tokio::select! {
-                    _ = tick.tick() => {}
-                    _ = trig.notified() => {}
+                let forced = tokio::select! {
+                    _ = tick.tick() => false,
+                    _ = trig.notified() => true,
+                };
+                if let Some(seq) = ciri_wayland_grab::clipboard_sequence_number() {
+                    if !forced && last_seq == Some(seq) {
+                        continue;
+                    }
+                    last_seq = Some(seq);
                 }
                 if let Ok(Ok(files)) =
                     tokio::task::spawn_blocking(read_system_clipboard_files_blocking).await

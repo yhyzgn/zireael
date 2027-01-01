@@ -997,6 +997,272 @@ async fn run_host_session_loop(
     )
     .await?;
 
+enum EncodeCmd {
+    Frame {
+        captured: ciri_platform::capture::LiveFrame,
+        epoch: u64,
+        seq: u64,
+        display_id: String,
+        use_h264: bool,
+        settle_now: bool,
+        force_idr: bool,
+    },
+    AckExact {
+        epoch: u64,
+        seq: u64,
+    },
+    ResetExact,
+    #[cfg(feature = "h264")]
+    ResetH264,
+    #[cfg(feature = "h264")]
+    RequestKeyframe,
+    #[cfg(feature = "h264")]
+    SetMaxEdge(u32),
+    Shutdown,
+}
+
+enum EncodedPacket {
+    H264 {
+        epoch: u64,
+        msg: SessionMessage,
+        captured: ciri_platform::capture::LiveFrame,
+    },
+    Exact {
+        epoch: u64,
+        records: Vec<Vec<u8>>,
+    },
+    Skipped {
+        epoch: u64,
+        need_epoch_bump: bool,
+    },
+}
+
+struct HostEncoderWorker {
+    cmd_tx: std::sync::mpsc::Sender<EncodeCmd>,
+    out_rx: mpsc::UnboundedReceiver<EncodedPacket>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl HostEncoderWorker {
+    fn spawn() -> Self {
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<EncodeCmd>();
+        let (out_tx, out_rx) = mpsc::unbounded_channel::<EncodedPacket>();
+        let thread = std::thread::Builder::new()
+            .name("zr-host-encoder".into())
+            .spawn(move || {
+                let mut exact_encoder = ExactTileEncoder::new();
+                #[cfg(feature = "h264")]
+                let mut h264_encoder = H264Encoder::default();
+                let timing_enabled = std::env::var_os("ZR_TIMING").is_some();
+                let mut timing_last_log = Instant::now();
+                let mut timing_frames: u32 = 0;
+
+                while let Ok(cmd) = cmd_rx.recv() {
+                    match cmd {
+                        EncodeCmd::Shutdown => break,
+                        EncodeCmd::AckExact { epoch, seq } => {
+                            exact_encoder.ack_seq(epoch, seq);
+                        }
+                        EncodeCmd::ResetExact => {
+                            exact_encoder.reset_baseline();
+                        }
+                        #[cfg(feature = "h264")]
+                        EncodeCmd::ResetH264 => {
+                            h264_encoder.reset();
+                        }
+                        #[cfg(feature = "h264")]
+                        EncodeCmd::RequestKeyframe => {
+                            h264_encoder.request_keyframe();
+                        }
+                        #[cfg(feature = "h264")]
+                        EncodeCmd::SetMaxEdge(max_edge) => {
+                            h264_encoder.set_max_edge(max_edge);
+                        }
+                        EncodeCmd::Frame {
+                            captured,
+                            epoch,
+                            seq,
+                            display_id,
+                            use_h264,
+                            settle_now,
+                            force_idr,
+                        } => {
+                            let t_start = Instant::now();
+                            let cap_age_ms = now_epoch_ms().saturating_sub(captured.captured_at_ms);
+
+                            #[cfg(feature = "h264")]
+                            if use_h264 {
+                                if force_idr {
+                                    h264_encoder.request_keyframe();
+                                }
+                                let hf = match h264_encoder.encode(
+                                    &captured.rgb24,
+                                    captured.width,
+                                    captured.height,
+                                    true,
+                                ) {
+                                    Ok(hf) => hf,
+                                    Err(err) => {
+                                        log_warn(
+                                            "host",
+                                            &format!("H.264 编码瞬态异常，已重置编码器: {err}"),
+                                        );
+                                        h264_encoder.reset();
+                                        let _ = out_tx.send(EncodedPacket::Skipped {
+                                            epoch,
+                                            need_epoch_bump: false,
+                                        });
+                                        continue;
+                                    }
+                                };
+                                let wire_len = hf.annex_b.len();
+                                let coded_w = hf.width;
+                                let coded_h = hf.height;
+                                if timing_enabled {
+                                    timing_frames = timing_frames.saturating_add(1);
+                                    let elapsed = timing_last_log.elapsed();
+                                    if elapsed >= Duration::from_secs(1) {
+                                        let fps = f64::from(timing_frames) / elapsed.as_secs_f64();
+                                        eprintln!(
+                                            "[zr-host] H.264 {coded_w}x{coded_h} (orig {}x{}) cap_age={}ms enc={}ms wire={:.1}KB fps={fps:.1}",
+                                            captured.width,
+                                            captured.height,
+                                            cap_age_ms,
+                                            t_start.elapsed().as_millis(),
+                                            wire_len as f64 / 1024.0,
+                                        );
+                                        timing_frames = 0;
+                                        timing_last_log = Instant::now();
+                                    }
+                                }
+                                let msg = SessionMessage::H264Frame {
+                                    epoch,
+                                    seq,
+                                    captured_at_ms: captured.captured_at_ms,
+                                    display_id,
+                                    orig_width: captured.width,
+                                    orig_height: captured.height,
+                                    coded_width: coded_w,
+                                    coded_height: coded_h,
+                                    is_keyframe: hf.is_keyframe,
+                                    annex_b: hf.annex_b,
+                                };
+                                if out_tx
+                                    .send(EncodedPacket::H264 {
+                                        epoch,
+                                        msg,
+                                        captured,
+                                    })
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
+                            #[cfg(not(feature = "h264"))]
+                            let _ = (use_h264, force_idr);
+
+                            if settle_now {
+                                exact_encoder.reset_baseline();
+                            }
+                            let rgb24 = std::sync::Arc::try_unwrap(captured.rgb24)
+                                .unwrap_or_else(|arc| (*arc).clone());
+                            let frame = ExactFrame {
+                                epoch,
+                                seq,
+                                display_id,
+                                width: captured.width,
+                                height: captured.height,
+                                rgb24,
+                            };
+                            let packets = match exact_encoder.encode(&frame) {
+                                Ok(pkts) => pkts,
+                                Err(err) => {
+                                    log_warn(
+                                        "host",
+                                        &format!("无损帧编码瞬态异常，已重置基线: {err}"),
+                                    );
+                                    exact_encoder.reset_baseline();
+                                    let _ = out_tx.send(EncodedPacket::Skipped {
+                                        epoch,
+                                        need_epoch_bump: true,
+                                    });
+                                    continue;
+                                }
+                            };
+                            let mut records = Vec::with_capacity(packets.len());
+                            let mut wire_len = 0usize;
+                            let mut encode_ok = true;
+                            for pkt in packets {
+                                match SessionMessage::Exact(pkt).encode() {
+                                    Ok(bytes) => {
+                                        wire_len += bytes.len();
+                                        records.push(bytes);
+                                    }
+                                    Err(_) => {
+                                        encode_ok = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if !encode_ok {
+                                exact_encoder.reset_baseline();
+                                let _ = out_tx.send(EncodedPacket::Skipped {
+                                    epoch,
+                                    need_epoch_bump: true,
+                                });
+                                continue;
+                            }
+                            if timing_enabled {
+                                timing_frames = timing_frames.saturating_add(1);
+                                let elapsed = timing_last_log.elapsed();
+                                if elapsed >= Duration::from_secs(1) {
+                                    let fps = f64::from(timing_frames) / elapsed.as_secs_f64();
+                                    eprintln!(
+                                        "[zr-host] Exact {}x{} cap_age={}ms enc={}ms wire={:.1}KB fps={fps:.1}",
+                                        frame.width,
+                                        frame.height,
+                                        cap_age_ms,
+                                        t_start.elapsed().as_millis(),
+                                        wire_len as f64 / 1024.0,
+                                    );
+                                    timing_frames = 0;
+                                    timing_last_log = Instant::now();
+                                }
+                            }
+                            if out_tx.send(EncodedPacket::Exact { epoch, records }).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            })
+            .ok();
+        Self {
+            cmd_tx,
+            out_rx,
+            thread,
+        }
+    }
+
+    fn send(&self, cmd: EncodeCmd) {
+        let _ = self.cmd_tx.send(cmd);
+    }
+
+    fn shutdown(&mut self) {
+        let _ = self.cmd_tx.send(EncodeCmd::Shutdown);
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for HostEncoderWorker {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
     let mut host_guard = HostSessionGuard::enter(
         toggles.privacy_mode_on_connect,
         toggles.privacy_style.clone(),
@@ -1004,9 +1270,8 @@ async fn run_host_session_loop(
         toggles.lock_on_disconnect,
         event_tx,
     );
-    let mut exact_encoder = ExactTileEncoder::new();
-    #[cfg(feature = "h264")]
-    let mut h264_encoder = H264Encoder::default();
+    let mut encoder = HostEncoderWorker::spawn();
+    let mut encoder_busy = false;
     let mut media_mode = MediaMode::Auto;
     let mut last_was_motion = false;
     let mut last_motion_frame: Option<ciri_platform::capture::LiveFrame> = None;
@@ -1032,12 +1297,25 @@ async fn run_host_session_loop(
     }
     let (host_clip_tx, mut host_clip_rx) = mpsc::unbounded_channel::<HostClipEvent>();
     let _host_clip_guard = if can_clip_read || can_file_download {
-        let poll_ms = if cfg!(target_os = "linux") { 400 } else { 650 };
+        let poll_ms = if cfg!(target_os = "windows") {
+            150
+        } else if cfg!(target_os = "linux") {
+            400
+        } else {
+            650
+        };
         let handle = tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(poll_ms));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut last_seq = ciri_wayland_grab::clipboard_sequence_number();
             loop {
                 interval.tick().await;
+                if let Some(seq) = ciri_wayland_grab::clipboard_sequence_number() {
+                    if last_seq == Some(seq) {
+                        continue;
+                    }
+                    last_seq = Some(seq);
+                }
                 if can_file_download {
                     if let Ok(Ok(files)) =
                         tokio::task::spawn_blocking(read_system_clipboard_files_blocking).await
@@ -1077,6 +1355,39 @@ async fn run_host_session_loop(
                 if send_msg(&mut ch, &out_msg).await.is_err() {
                     break;
                 }
+            }
+            Some(encoded) = encoder.out_rx.recv() => {
+                encoder_busy = false;
+                match encoded {
+                    EncodedPacket::H264 { epoch: pkt_epoch, msg, captured } => {
+                        if pkt_epoch == epoch {
+                            if send_msg(&mut ch, &msg).await.is_err() {
+                                break;
+                            }
+                            last_was_motion = true;
+                            last_motion_frame = Some(captured);
+                            in_flight_frames = in_flight_frames.saturating_add(1);
+                            last_frame_sent_at = Instant::now();
+                        }
+                    }
+                    EncodedPacket::Exact { epoch: pkt_epoch, records } => {
+                        if pkt_epoch == epoch {
+                            if ch.send_batch(&records).await.is_err() {
+                                break;
+                            }
+                            last_was_motion = false;
+                            last_motion_frame = None;
+                            in_flight_frames = in_flight_frames.saturating_add(1);
+                            last_frame_sent_at = Instant::now();
+                        }
+                    }
+                    EncodedPacket::Skipped { epoch: pkt_epoch, need_epoch_bump } => {
+                        if pkt_epoch == epoch && need_epoch_bump {
+                            epoch += 1;
+                        }
+                    }
+                }
+                frame_notify.notify_one();
             }
             Some(clip_ev) = host_clip_rx.recv() => {
                 match clip_ev {
@@ -1151,14 +1462,17 @@ async fn run_host_session_loop(
                         if ack_ep == 0 && ack_seq == 0 {
                             continue;
                         }
-                        exact_encoder.ack_seq(ack_ep, ack_seq);
+                        encoder.send(EncodeCmd::AckExact {
+                            epoch: ack_ep,
+                            seq: ack_seq,
+                        });
                         in_flight_frames = in_flight_frames.saturating_sub(1);
                         frame_notify.notify_one();
                     }
                     Ok(SessionMessage::NeedFull) => {
-                        exact_encoder.reset_baseline();
+                        encoder.send(EncodeCmd::ResetExact);
                         #[cfg(feature = "h264")]
-                        h264_encoder.reset();
+                        encoder.send(EncodeCmd::ResetH264);
                         last_was_motion = false;
                         last_motion_frame = None;
                         force_settle = true;
@@ -1173,7 +1487,7 @@ async fn run_host_session_loop(
                         force_send_last_good = true;
                         match mode {
                             MediaMode::Exact => {
-                                exact_encoder.reset_baseline();
+                                encoder.send(EncodeCmd::ResetExact);
                                 last_was_motion = false;
                                 last_motion_frame = None;
                                 force_settle = false;
@@ -1181,12 +1495,12 @@ async fn run_host_session_loop(
                             }
                             MediaMode::Motion => {
                                 #[cfg(feature = "h264")]
-                                h264_encoder.request_keyframe();
+                                encoder.send(EncodeCmd::RequestKeyframe);
                                 force_settle = false;
                             }
                             MediaMode::Auto => {
                                 #[cfg(feature = "h264")]
-                                h264_encoder.request_keyframe();
+                                encoder.send(EncodeCmd::RequestKeyframe);
                                 last_was_motion = true;
                                 force_settle = false;
                             }
@@ -1195,7 +1509,7 @@ async fn run_host_session_loop(
                     }
                     Ok(SessionMessage::SetMaxEdge { max_edge }) => {
                         #[cfg(feature = "h264")]
-                        h264_encoder.set_max_edge(max_edge);
+                        encoder.send(EncodeCmd::SetMaxEdge(max_edge));
                         #[cfg(not(feature = "h264"))]
                         let _ = max_edge;
                         if media_mode != MediaMode::Exact {
@@ -1212,9 +1526,9 @@ async fn run_host_session_loop(
                                 active_idx = next;
                                 backend.set_active(active_idx);
                             }
-                            exact_encoder.reset_baseline();
+                            encoder.send(EncodeCmd::ResetExact);
                             #[cfg(feature = "h264")]
-                            h264_encoder.reset();
+                            encoder.send(EncodeCmd::ResetH264);
                             last_was_motion = false;
                             last_motion_frame = None;
                             force_settle = false;
@@ -1396,6 +1710,9 @@ async fn run_host_session_loop(
                         break;
                     }
                 }
+                if encoder_busy {
+                    continue;
+                }
                 // Exact lossless diffing requires strictly 1 frame in flight so encoder `acked.seq`
                 // always matches decoder `front.seq` (preventing `base sequence mismatch`).
                 let max_in_flight = if media_mode == MediaMode::Exact {
@@ -1406,9 +1723,9 @@ async fn run_host_session_loop(
                 if in_flight_frames >= max_in_flight {
                     if last_frame_sent_at.elapsed() >= Duration::from_secs(2) {
                         in_flight_frames = 0;
-                        exact_encoder.reset_baseline();
+                        encoder.send(EncodeCmd::ResetExact);
                         #[cfg(feature = "h264")]
-                        h264_encoder.request_keyframe();
+                        encoder.send(EncodeCmd::RequestKeyframe);
                         epoch += 1;
                     } else {
                         continue;
@@ -1444,92 +1761,25 @@ async fn run_host_session_loop(
                 let send_h264 = false;
 
                 seq += 1;
-                #[cfg(feature = "h264")]
-                if send_h264 {
-                    if !last_was_motion {
-                        h264_encoder.request_keyframe();
-                    }
-                    let hf = match h264_encoder.encode(
-                        &captured.rgb24,
-                        captured.width,
-                        captured.height,
-                        true,
-                    ) {
-                        Ok(hf) => hf,
-                        Err(err) => {
-                            crate::diagnostics::log_warn(
-                                "host",
-                                &format!("H.264 编码瞬态异常，已重置编码器: {err}"),
-                            );
-                            h264_encoder.reset();
-                            continue;
-                        }
-                    };
-                    let msg = SessionMessage::H264Frame {
-                        epoch,
-                        seq,
-                        captured_at_ms: captured.captured_at_ms,
-                        display_id: desc.mapping_id.clone(),
-                        orig_width: captured.width,
-                        orig_height: captured.height,
-                        coded_width: hf.width,
-                        coded_height: hf.height,
-                        is_keyframe: hf.is_keyframe,
-                        annex_b: hf.annex_b,
-                    };
-                    if send_msg(&mut ch, &msg).await.is_err() {
-                        break;
-                    }
-                    last_was_motion = true;
-                    last_motion_frame = Some(captured);
-                    in_flight_frames = in_flight_frames.saturating_add(1);
-                    last_frame_sent_at = Instant::now();
-                    continue;
-                }
-                #[cfg(not(feature = "h264"))]
-                let _ = send_h264;
-
-                if settle_now {
-                    exact_encoder.reset_baseline();
+                if !send_h264 && settle_now {
                     epoch += 1;
                 }
-                let rgb24 = std::sync::Arc::try_unwrap(captured.rgb24)
-                    .unwrap_or_else(|arc| (*arc).clone());
-                let frame = ExactFrame {
+                let force_idr = send_h264 && !last_was_motion;
+                encoder_busy = true;
+                encoder.send(EncodeCmd::Frame {
+                    captured,
                     epoch,
                     seq,
                     display_id: desc.mapping_id.clone(),
-                    width: captured.width,
-                    height: captured.height,
-                    rgb24,
-                };
-                let packets = match exact_encoder.encode(&frame) {
-                    Ok(pkts) => pkts,
-                    Err(err) => {
-                        crate::diagnostics::log_warn(
-                            "host",
-                            &format!("无损帧编码瞬态异常，已重置基线: {err}"),
-                        );
-                        exact_encoder.reset_baseline();
-                        epoch += 1;
-                        continue;
-                    }
-                };
-                let mut encoded_records = Vec::with_capacity(packets.len());
-                for pkt in packets {
-                    encoded_records.push(SessionMessage::Exact(pkt).encode()?);
-                }
-                if ch.send_batch(&encoded_records).await.is_err() {
-                    break;
-                }
-                last_was_motion = false;
-                last_motion_frame = None;
-                in_flight_frames = in_flight_frames.saturating_add(1);
-                last_frame_sent_at = Instant::now();
+                    use_h264: send_h264,
+                    settle_now,
+                    force_idr,
+                });
             }
         }
     }
 
+    encoder.shutdown();
     if let Some(inc) = active_upload {
         inc.cleanup();
     }

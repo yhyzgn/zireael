@@ -102,6 +102,13 @@ extern "system" {
         fu_load: u32,
     ) -> *mut c_void;
     fn SendMessageW(hwnd: *mut c_void, msg: u32, w_param: usize, l_param: isize) -> isize;
+    fn GetClipboardSequenceNumber() -> u32;
+}
+
+/// Returns the Win32 clipboard sequence counter (~1µs, zero process spawns) so callers only
+/// invoke clipboard read helpers when the OS clipboard actually changed.
+pub fn clipboard_sequence_number() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
 }
 
 #[link(name = "kernel32")]

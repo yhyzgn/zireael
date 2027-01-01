@@ -184,9 +184,31 @@ mod platform {
                     let mut pressed_keys: HashSet<Key> = HashSet::new();
                     let mut pressed_buttons: HashSet<Button> = HashSet::new();
 
-                    while let Ok(op) = rx.recv() {
+                    let mut pending_op: Option<InputOp> = None;
+                    loop {
+                        let op = match pending_op.take() {
+                            Some(p) => p,
+                            None => match rx.recv() {
+                                Ok(o) => o,
+                                Err(_) => break,
+                            },
+                        };
                         match op {
-                            InputOp::MoveAbs(x, y) => {
+                            InputOp::MoveAbs(mut x, mut y) => {
+                                // Coalesce consecutive mouse moves so rapid pointer events
+                                // never build a backlog ahead of clicks or keys.
+                                while let Ok(next) = rx.try_recv() {
+                                    match next {
+                                        InputOp::MoveAbs(nx, ny) => {
+                                            x = nx;
+                                            y = ny;
+                                        }
+                                        other => {
+                                            pending_op = Some(other);
+                                            break;
+                                        }
+                                    }
+                                }
                                 let _ = enigo.move_mouse(x, y, Coordinate::Abs);
                             }
                             InputOp::Button(btn, down) => {

@@ -53,3 +53,16 @@ pub use linux::WaylandInputGrabber;
 pub use macos::WaylandInputGrabber;
 #[cfg(target_os = "windows")]
 pub use windows::WaylandInputGrabber;
+
+/// Returns a monotonic OS clipboard sequence number when supported (Windows `GetClipboardSequenceNumber`),
+/// allowing zero-CPU change detection without spawning subprocesses on every poll tick.
+pub fn clipboard_sequence_number() -> Option<u32> {
+    #[cfg(target_os = "windows")]
+    {
+        Some(windows::clipboard_sequence_number())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}

@@ -287,9 +287,19 @@ fn run_capture_loop(
             last_dims = (0, 0);
 
             let opts = VideoRecorderOptions::default().buffer_pool(frame_pool.clone());
-            if let Ok((rec, rx)) = monitors[idx].video_recorder_with_native_fps(opts) {
-                if rec.start().is_ok() {
-                    active_recorder = Some((rec, rx));
+            match monitors[idx].video_recorder_with_native_fps(opts) {
+                Ok((rec, rx)) => {
+                    if rec.start().is_ok() {
+                        if std::env::var_os("ZR_TIMING").is_some() {
+                            eprintln!("[zr-cap] monitor #{idx} started native video_recorder (DXGI/SCK)");
+                        }
+                        active_recorder = Some((rec, rx));
+                    }
+                }
+                Err(err) => {
+                    if std::env::var_os("ZR_TIMING").is_some() {
+                        eprintln!("[zr-cap] monitor #{idx} native video_recorder unavailable, using fallback: {err}");
+                    }
                 }
             }
             // Grab one immediate initial frame so the controller sees the desktop instantly
@@ -310,7 +320,7 @@ fn run_capture_loop(
         let cursor_moved = cur_cursor != prev_cursor;
 
         if let Some((_, ref rx)) = active_recorder {
-            match rx.recv_timeout(Duration::from_millis(12)) {
+            match rx.recv_timeout(Duration::from_millis(6)) {
                 Ok(mut latest) => {
                     // Drain any older queued frames so we always encode the freshest frame
                     // with zero capture queue buildup.
@@ -329,8 +339,9 @@ fn run_capture_loop(
                             &mut seq,
                             &mut buf_pool,
                         );
-                        last_raw_rgba.clear();
-                        last_raw_rgba.extend_from_slice(&latest.raw);
+                        // Zero-copy swap into `last_raw_rgba` and recycle the previous buffer
+                        // back to the DXGI frame pool (avoids an 8MB memcpy every frame).
+                        std::mem::swap(&mut last_raw_rgba, &mut latest.raw);
                         last_dims = (latest.width, latest.height);
                     }
                     frame_pool.recycle(latest.raw);
