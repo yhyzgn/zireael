@@ -171,16 +171,26 @@ pub fn read_system_clipboard_files_blocking() -> Result<Vec<PathBuf>> {
     }
     #[cfg(target_os = "windows")]
     {
+        let script = r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Windows.Forms
+if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {
+    $files = [System.Windows.Forms.Clipboard]::GetFileDropList()
+    foreach ($f in $files) {
+        if ($f) { [Console]::WriteLine($f) }
+    }
+}
+"#;
+        let encoded = encode_powershell_utf16le_base64(script);
         let mut cmd = Command::new("powershell");
         let out = crate::host_control::hide_windows_console(&mut cmd)
             .args([
                 "-NoProfile",
+                "-STA",
                 "-WindowStyle",
                 "Hidden",
-                "-Command",
-                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
-                 $files = Get-Clipboard -Format FileDropList; \
-                 if ($files) { $files | ForEach-Object { $_.FullName } }",
+                "-EncodedCommand",
+                &encoded,
             ])
             .output()
             .context("Windows FileDropList read failed")?;
@@ -197,11 +207,24 @@ pub fn read_system_clipboard_files_blocking() -> Result<Vec<PathBuf>> {
     }
     #[cfg(target_os = "macos")]
     {
+        let script = r#"
+ObjC.import('AppKit');
+var pb = $.NSPasteboard.generalPasteboard;
+var urls = pb.readObjectsForClassesOptions($([$.NSURL]), $({NSPasteboardURLReadingFileURLsOnlyKey: true}));
+var out = [];
+if (urls) {
+    var count = urls.count;
+    for (var i = 0; i < count; i++) {
+        var u = urls.objectAtIndex(i);
+        if (u && u.isFileURL) {
+            out.push(ObjC.unwrap(u.path));
+        }
+    }
+}
+out.join('\n');
+"#;
         let out = Command::new("osascript")
-            .args([
-                "-e",
-                "try\nset u to the clipboard as «class furl»\nreturn POSIX path of u\non error\nreturn \"\"\nend try",
-            ])
+            .args(["-l", "JavaScript", "-e", script])
             .output()
             .context("macOS clipboard file read failed")?;
         if !out.status.success() {
@@ -258,19 +281,31 @@ pub fn write_system_clipboard_files_blocking(paths: &[PathBuf]) -> Result<()> {
     }
     #[cfg(target_os = "windows")]
     {
-        let quoted: Vec<String> = paths
-            .iter()
-            .map(|p| format!("'{}'", p.to_string_lossy().replace('\'', "''")))
-            .collect();
-        let script = format!("Set-Clipboard -Path @({})", quoted.join(", "));
+        let mut script = String::from(
+            "Add-Type -AssemblyName System.Windows.Forms\n\
+             $list = New-Object System.Collections.Specialized.StringCollection\n",
+        );
+        for p in paths {
+            let escaped = p.to_string_lossy().replace('\'', "''");
+            script.push_str(&format!("[void]$list.Add('{escaped}')\n"));
+        }
+        script.push_str("[System.Windows.Forms.Clipboard]::SetFileDropList($list)\n");
+        let encoded = encode_powershell_utf16le_base64(&script);
         let mut cmd = Command::new("powershell");
         let out = crate::host_control::hide_windows_console(&mut cmd)
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+            .args([
+                "-NoProfile",
+                "-STA",
+                "-WindowStyle",
+                "Hidden",
+                "-EncodedCommand",
+                &encoded,
+            ])
             .output()
-            .context("Windows Set-Clipboard -Path failed")?;
+            .context("Windows SetFileDropList failed")?;
         if !out.status.success() {
             bail!(
-                "Windows Set-Clipboard -Path failed: {}",
+                "Windows SetFileDropList failed: {}",
                 String::from_utf8_lossy(&out.stderr).trim()
             );
         }
@@ -278,11 +313,28 @@ pub fn write_system_clipboard_files_blocking(paths: &[PathBuf]) -> Result<()> {
     }
     #[cfg(target_os = "macos")]
     {
-        let first = &paths[0];
-        let escaped = first.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
-        let script = format!("set the clipboard to POSIX file \"{escaped}\"");
+        let mut js_paths = Vec::with_capacity(paths.len());
+        for p in paths {
+            let escaped = p
+                .to_string_lossy()
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"");
+            js_paths.push(format!("\"{escaped}\""));
+        }
+        let script = format!(
+            "ObjC.import('AppKit');\n\
+             var paths = [{}];\n\
+             var urls = $.NSMutableArray.alloc.init;\n\
+             for (var i = 0; i < paths.length; i++) {{\n\
+                 urls.addObject($.NSURL.fileURLWithPath(paths[i]));\n\
+             }}\n\
+             var pb = $.NSPasteboard.generalPasteboard;\n\
+             pb.clearContents;\n\
+             pb.writeObjects(urls);\n",
+            js_paths.join(", ")
+        );
         let out = Command::new("osascript")
-            .args(["-e", &script])
+            .args(["-l", "JavaScript", "-e", &script])
             .output()
             .context("macOS osascript file clipboard write failed")?;
         if !out.status.success() {
@@ -295,6 +347,35 @@ pub fn write_system_clipboard_files_blocking(paths: &[PathBuf]) -> Result<()> {
         let _ = paths;
         bail!("file clipboard write is not supported on this OS")
     }
+}
+
+#[cfg(target_os = "windows")]
+fn encode_powershell_utf16le_base64(script: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 /// Expands copied file/folder paths into a `ClipboardBatchPlan` (supporting multi-GB lazy offers

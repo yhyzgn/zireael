@@ -92,8 +92,6 @@ extern "system" {
     fn TranslateMessage(lp_msg: *const Msg) -> i32;
     fn DispatchMessageW(lp_msg: *const Msg) -> isize;
     fn GetAsyncKeyState(v_key: i32) -> i16;
-    fn GetWindowThreadProcessId(hwnd: *mut c_void, lpdw_process_id: *mut u32) -> u32;
-    fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
     fn ShowCursor(b_show: i32) -> i32;
     fn LoadImageW(
         hinst: *mut c_void,
@@ -108,14 +106,12 @@ extern "system" {
 
 #[link(name = "kernel32")]
 extern "system" {
-    fn GetCurrentThreadId() -> u32;
     fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
 }
 
 enum GrabCmd {
     SetShortcutsInhibit(bool),
     SetPointerConfine(bool),
-    SetCursorHidden(bool),
     Shutdown,
 }
 
@@ -234,6 +230,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
 pub struct WaylandInputGrabber {
     cmd_tx: Sender<GrabCmd>,
     worker: Option<JoinHandle<()>>,
+    cursor_hidden: AtomicBool,
 }
 
 impl WaylandInputGrabber {
@@ -263,6 +260,7 @@ impl WaylandInputGrabber {
         Ok(Self {
             cmd_tx,
             worker: Some(worker),
+            cursor_hidden: AtomicBool::new(false),
         })
     }
 
@@ -274,13 +272,26 @@ impl WaylandInputGrabber {
         let _ = self.cmd_tx.send(GrabCmd::SetPointerConfine(enable));
     }
 
+    /// Runs directly on the calling UI thread — never uses `AttachThreadInput`, which would
+    /// deadlock the Win32 message loop when the window switches between background and foreground.
     pub fn set_cursor_hidden(&self, hidden: bool) {
-        let _ = self.cmd_tx.send(GrabCmd::SetCursorHidden(hidden));
+        let prev = self.cursor_hidden.swap(hidden, Ordering::SeqCst);
+        if prev == hidden {
+            return;
+        }
+        unsafe {
+            if hidden {
+                while ShowCursor(0) >= 0 {}
+            } else {
+                while ShowCursor(1) < 0 {}
+            }
+        }
     }
 }
 
 impl Drop for WaylandInputGrabber {
     fn drop(&mut self) {
+        self.set_cursor_hidden(false);
         let _ = self.cmd_tx.send(GrabCmd::Shutdown);
         if let Some(handle) = self.worker.take() {
             let _ = handle.join();
@@ -394,27 +405,6 @@ where
     };
 
     let mut shutdown = false;
-    let mut cursor_wanted_hidden = false;
-    let mut cursor_currently_hidden = false;
-    let my_tid = unsafe { GetCurrentThreadId() };
-    let win_tid = unsafe { GetWindowThreadProcessId(hwnd_usize as *mut c_void, ptr::null_mut()) };
-    let attached = if win_tid != 0 && win_tid != my_tid {
-        unsafe { AttachThreadInput(my_tid, win_tid, 1) != 0 }
-    } else {
-        false
-    };
-
-    let sync_cursor = |want_hidden: bool, cur_hidden: &mut bool| unsafe {
-        let focused = (GetForegroundWindow() as usize) == hwnd_usize;
-        let should_hide = want_hidden && focused;
-        if should_hide && !*cur_hidden {
-            while ShowCursor(0) >= 0 {}
-            *cur_hidden = true;
-        } else if !should_hide && *cur_hidden {
-            while ShowCursor(1) < 0 {}
-            *cur_hidden = false;
-        }
-    };
 
     while !shutdown {
         // Pump Win32 hook messages immediately so `WH_KEYBOARD_LL` never stalls the OS input queue.
@@ -441,10 +431,6 @@ where
                         emit_on_thread(GrabEvent::PointerConfineChanged(clipped));
                     }
                 }
-                GrabCmd::SetCursorHidden(hidden) => {
-                    cursor_wanted_hidden = hidden;
-                    sync_cursor(cursor_wanted_hidden, &mut cursor_currently_hidden);
-                }
                 GrabCmd::Shutdown => {
                     shutdown = true;
                     break;
@@ -456,8 +442,6 @@ where
             break;
         }
 
-        sync_cursor(cursor_wanted_hidden, &mut cursor_currently_hidden);
-
         // Keep `ClipCursor` synced with window moves/resizes and fail-safe release on focus loss.
         if confine_active.load(Ordering::Relaxed) {
             let still_clipped = apply_clip_cursor(hwnd_usize, true);
@@ -468,13 +452,6 @@ where
         }
 
         thread::sleep(Duration::from_millis(12));
-    }
-
-    sync_cursor(false, &mut cursor_currently_hidden);
-    if attached {
-        unsafe {
-            let _ = AttachThreadInput(my_tid, win_tid, 0);
-        }
     }
 
     unsafe {

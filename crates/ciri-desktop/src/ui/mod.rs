@@ -1017,10 +1017,15 @@ impl ZireaelApp {
             } else {
                 if let Some(session) = &view.session {
                     session.send(EngineCommand::SyncClipboardNow);
+                    if matches!(view.screen, ScreenMode::Viewer) {
+                        session.send(EngineCommand::RequestRefresh);
+                    }
                 }
-                if view.grab_requested {
-                    view.sync_grab_hardware();
+                if matches!(view.screen, ScreenMode::Viewer) {
+                    window.focus(&view.focus_handle, cx);
                 }
+                view.sync_grab_hardware();
+                cx.notify();
             }
         })
         .detach();

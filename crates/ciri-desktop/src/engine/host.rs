@@ -1037,18 +1037,20 @@ async fn run_host_session_loop(
         let handle = tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(poll_ms));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let mut tick_count: u64 = 0;
             loop {
                 interval.tick().await;
-                tick_count = tick_count.wrapping_add(1);
-                if can_file_download && (cfg!(target_os = "linux") || tick_count % 3 == 0) {
+                if can_file_download {
                     if let Ok(Ok(files)) =
                         tokio::task::spawn_blocking(read_system_clipboard_files_blocking).await
                     {
-                        if !files.is_empty()
-                            && host_clip_tx.send(HostClipEvent::Files(files)).is_err()
-                        {
-                            break;
+                        if !files.is_empty() {
+                            if host_clip_tx.send(HostClipEvent::Files(files)).is_err() {
+                                break;
+                            }
+                            // File managers on Linux/Windows/macOS also expose file paths as
+                            // plain text; skip text polling when a file drop list is active so
+                            // `ClipboardText` never overwrites the remote file clipboard.
+                            continue;
                         }
                     }
                 }

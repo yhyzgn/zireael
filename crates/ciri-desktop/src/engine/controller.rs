@@ -339,22 +339,20 @@ pub(super) async fn run_controller(
         Some(tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(clip_poll_ms));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let mut tick_count: u64 = 0;
             loop {
-                let forced = tokio::select! {
-                    _ = tick.tick() => false,
-                    _ = trig.notified() => true,
-                };
-                tick_count = tick_count.wrapping_add(1);
-                if forced || cfg!(target_os = "linux") || tick_count % 3 == 0 {
-                    if let Ok(Ok(files)) =
-                        tokio::task::spawn_blocking(read_system_clipboard_files_blocking).await
-                    {
-                        if !files.is_empty()
-                            && clip_ev_tx.send(LocalClipEvent::Files(files)).is_err()
-                        {
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = trig.notified() => {}
+                }
+                if let Ok(Ok(files)) =
+                    tokio::task::spawn_blocking(read_system_clipboard_files_blocking).await
+                {
+                    if !files.is_empty() {
+                        if clip_ev_tx.send(LocalClipEvent::Files(files)).is_err() {
                             break;
                         }
+                        // Never emit plain-text path alongside a file drop list.
+                        continue;
                     }
                 }
                 if let Ok(Ok(text)) =
@@ -922,6 +920,7 @@ pub(super) async fn run_controller(
                                 })
                                 .await
                                 .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+                                while clip_ev_rx.try_recv().is_ok() {}
                                 match res {
                                     Ok(()) => push_notice(
                                         &mailbox,
