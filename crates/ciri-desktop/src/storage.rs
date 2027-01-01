@@ -690,6 +690,10 @@ const SERVER_SHARE_PREFIX: &str = "zr1:";
 const SERVER_SHARE_MAGIC: [u8; 4] = *b"ZRC1";
 const SERVER_SHARE_VERSION: u8 = 1;
 
+const PREFS_SHARE_PREFIX: &str = "zrp1:";
+const PREFS_SHARE_MAGIC: [u8; 4] = *b"ZRP1";
+const PREFS_SHARE_VERSION: u8 = 1;
+
 /// Formats a remote device ID input string live as the user types or pastes:
 /// when the non-whitespace characters are purely ASCII digits (or digits separated by spaces/hyphens),
 /// groups them every 3 digits separated by a single space (e.g. `688575789` -> `688 575 789`).
@@ -841,6 +845,153 @@ pub fn decode_server_config_code(input: &str) -> Result<ServerConfigShare> {
     }
     if share.s.trim().is_empty() || share.r.trim().is_empty() {
         bail!("配置码缺少服务器或中继地址");
+    }
+    Ok(share)
+}
+
+/// Built-in shareable Settings Center preferences payload encoded as a `zrp1:<base64url>` token.
+/// Intentionally excludes per-machine identity (`device_id`), server coordinates (`zr1:`),
+/// password hashes, and OS-specific local paths.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreferencesConfigShare {
+    pub v: u8,
+    pub tm: String,
+    pub dq: u8,
+    pub dm: String,
+    pub df: String,
+    pub fps: u8,
+    pub ash: bool,
+    pub tr: bool,
+    pub ld: bool,
+    pub ldv: bool,
+    pub p2p: bool,
+    pub atp: bool,
+    pub rtd: bool,
+    pub cr: bool,
+    pub cw: bool,
+    pub fu: bool,
+    pub fd: bool,
+    pub term: bool,
+    pub pf: bool,
+    pub pmc: bool,
+    pub ps: String,
+    pub pt: String,
+    pub pam: bool,
+    pub lod: bool,
+    pub mac: bool,
+    pub aru: bool,
+    pub vod: bool,
+}
+
+impl PreferencesConfigShare {
+    pub fn from_settings(s: &AppSettings) -> Self {
+        Self {
+            v: PREFS_SHARE_VERSION,
+            tm: s.theme_mode.clone(),
+            dq: s.default_quality,
+            dm: s.default_media_mode.clone(),
+            df: s.default_fit_mode.clone(),
+            fps: s.max_fps,
+            ash: s.auto_start_host,
+            tr: s.tray_resident,
+            ld: s.lan_discovery_enabled,
+            ldv: s.lan_discoverable,
+            p2p: s.auto_lan_direct,
+            atp: s.allow_temp_password,
+            rtd: s.rotate_temp_on_disconnect,
+            cr: s.allow_clipboard_read,
+            cw: s.allow_clipboard_write,
+            fu: s.allow_file_upload,
+            fd: s.allow_file_download,
+            term: s.allow_terminal,
+            pf: s.allow_port_forward,
+            pmc: s.privacy_mode_on_connect,
+            ps: s.privacy_style.clone(),
+            pt: s.privacy_custom_text.clone(),
+            pam: s.privacy_all_monitors,
+            lod: s.lock_on_disconnect,
+            mac: s.mute_audio_on_connect,
+            aru: s.allow_remote_unlock,
+            vod: s.view_only_default,
+        }
+    }
+
+    pub fn apply_to(&self, s: &mut AppSettings) {
+        if matches!(self.tm.as_str(), "system" | "light" | "dark") {
+            s.theme_mode = self.tm.clone();
+            s.dark_theme = self.tm == "dark";
+        }
+        s.default_quality = self.dq.min(3);
+        if matches!(self.dm.as_str(), "auto" | "motion" | "exact") {
+            s.default_media_mode = self.dm.clone();
+        }
+        if matches!(self.df.as_str(), "fit" | "actual") {
+            s.default_fit_mode = self.df.clone();
+        }
+        s.max_fps = self.fps.clamp(15, 120);
+        s.auto_start_host = self.ash;
+        s.tray_resident = self.tr;
+        s.lan_discovery_enabled = self.ld;
+        s.lan_discoverable = self.ldv;
+        s.auto_lan_direct = self.p2p;
+        s.allow_temp_password = self.atp;
+        s.rotate_temp_on_disconnect = self.rtd;
+        s.allow_clipboard_read = self.cr;
+        s.allow_clipboard_write = self.cw;
+        s.allow_file_upload = self.fu;
+        s.allow_file_download = self.fd;
+        s.allow_terminal = self.term;
+        s.allow_port_forward = self.pf;
+        s.privacy_mode_on_connect = self.pmc;
+        if matches!(self.ps.as_str(), "builtin" | "wallpaper" | "dpms") {
+            s.privacy_style = self.ps.clone();
+        }
+        if !self.pt.trim().is_empty() {
+            s.privacy_custom_text = self.pt.clone();
+        }
+        s.privacy_all_monitors = self.pam;
+        s.lock_on_disconnect = self.lod;
+        s.mute_audio_on_connect = self.mac;
+        s.allow_remote_unlock = self.aru;
+        s.view_only_default = self.vod;
+    }
+}
+
+/// Encodes portable Settings Center preferences into an integrity-checked `zrp1:<base64url>` token.
+pub fn encode_preferences_config_code(settings: &AppSettings) -> Result<String> {
+    let payload = PreferencesConfigShare::from_settings(settings);
+    let json = serde_json::to_vec(&payload).context("序列化配置中心偏好失败")?;
+    let digest = Sha256::digest(&json);
+    let checksum: [u8; 4] = [digest[0], digest[1], digest[2], digest[3]];
+
+    let masked = mask_server_share_bytes(&json, &checksum);
+    let mut raw = Vec::with_capacity(8 + masked.len());
+    raw.extend_from_slice(&PREFS_SHARE_MAGIC);
+    raw.extend_from_slice(&checksum);
+    raw.extend_from_slice(&masked);
+    Ok(format!("{PREFS_SHARE_PREFIX}{}", base64url_encode(&raw)))
+}
+
+/// Decodes and verifies a `zrp1:<base64url>` Settings Center preferences token.
+pub fn decode_preferences_config_code(input: &str) -> Result<PreferencesConfigShare> {
+    let trimmed = input.trim();
+    let body = trimmed
+        .strip_prefix(PREFS_SHARE_PREFIX)
+        .ok_or_else(|| anyhow::anyhow!("不是有效的飞燕偏好配置码（缺少 zrp1: 前缀）"))?;
+    let raw = base64url_decode(body).context("偏好配置码 Base64 解码失败，可能复制不完整")?;
+    if raw.len() < 9 || raw[..4] != PREFS_SHARE_MAGIC {
+        bail!("偏好配置码格式无效或版本不受支持");
+    }
+    let checksum: [u8; 4] = [raw[4], raw[5], raw[6], raw[7]];
+    let plain = mask_server_share_bytes(&raw[8..], &checksum);
+    let digest = Sha256::digest(&plain);
+    if digest[..4] != checksum {
+        bail!("偏好配置码校验失败（内容已被截断或篡改）");
+    }
+    let share: PreferencesConfigShare =
+        serde_json::from_slice(&plain).context("解析偏好配置码载荷失败")?;
+    if share.v != PREFS_SHARE_VERSION {
+        bail!("不支持的偏好配置码版本 v{}", share.v);
     }
     Ok(share)
 }

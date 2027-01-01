@@ -105,6 +105,7 @@ impl ZireaelApp {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(px(8.0))
                             .child(zr_button(
@@ -127,6 +128,31 @@ impl ZireaelApp {
                                 "导入配置",
                                 cx.listener(|this, _ev, _w, cx| {
                                     this.import_from_clipboard(cx);
+                                }),
+                            ))
+                            .child(zr_button(
+                                "net-qr-show",
+                                &theme,
+                                BtnKind::Secondary,
+                                BtnSize::Compact,
+                                Some(IconName::QrCode),
+                                "二维码",
+                                cx.listener(|this, _ev, _w, cx| {
+                                    this.open_qr_show_server_config(cx);
+                                }),
+                            ))
+                            .child(zr_button(
+                                "net-qr-scan",
+                                &theme,
+                                BtnKind::Secondary,
+                                BtnSize::Compact,
+                                Some(IconName::ScanQrCode),
+                                "识别二维码",
+                                cx.listener(|this, _ev, _w, cx| {
+                                    this.open_qr_scan(
+                                        crate::qr_share::QrShareKind::ServerConfig,
+                                        cx,
+                                    );
                                 }),
                             )),
                     ),
@@ -743,6 +769,83 @@ impl ZireaelApp {
                         "系统登录后自动静默启动到系统托盘（Linux XDG / Windows 注册表 / macOS LaunchAgents）",
                         self.sw_auto_start_login.clone(),
                     )),
+            )
+            .child(
+                bento_card(&theme)
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.neutral.text_1)
+                                    .child("配置中心同步（剪贴板 / 二维码）"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.neutral.text_3)
+                                    .child("将外观、画质、隐私与安全偏好打包为内置 zrp1 配置码或二维码，跨设备一键同步（不含本机识别码与密码）"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(zr_button(
+                                "gen-prefs-export",
+                                &theme,
+                                BtnKind::Secondary,
+                                BtnSize::Compact,
+                                Some(IconName::Copy),
+                                "导出配置码",
+                                cx.listener(|this, _ev, _w, cx| {
+                                    this.export_preferences_to_clipboard(cx);
+                                }),
+                            ))
+                            .child(zr_button(
+                                "gen-prefs-import",
+                                &theme,
+                                BtnKind::Secondary,
+                                BtnSize::Compact,
+                                Some(IconName::Clipboard),
+                                "剪贴板导入",
+                                cx.listener(|this, _ev, window, cx| {
+                                    this.import_preferences_from_clipboard(window, cx);
+                                }),
+                            ))
+                            .child(zr_button(
+                                "gen-prefs-qr-show",
+                                &theme,
+                                BtnKind::Secondary,
+                                BtnSize::Compact,
+                                Some(IconName::QrCode),
+                                "生成二维码",
+                                cx.listener(|this, _ev, _w, cx| {
+                                    this.open_qr_show_preferences(cx);
+                                }),
+                            ))
+                            .child(zr_button(
+                                "gen-prefs-qr-scan",
+                                &theme,
+                                BtnKind::Primary,
+                                BtnSize::Compact,
+                                Some(IconName::ScanQrCode),
+                                "识别二维码",
+                                cx.listener(|this, _ev, _w, cx| {
+                                    this.open_qr_scan(
+                                        crate::qr_share::QrShareKind::PreferencesConfig,
+                                        cx,
+                                    );
+                                }),
+                            )),
+                    ),
             )
             .child(
                 bento_card(&theme)

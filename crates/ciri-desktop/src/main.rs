@@ -10,6 +10,7 @@ mod lan_discovery;
 mod os_icon;
 mod port_forward;
 mod privacy_curtain;
+mod qr_share;
 mod remote_terminal;
 mod storage;
 mod transfer;

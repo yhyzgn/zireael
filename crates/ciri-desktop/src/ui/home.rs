@@ -246,17 +246,34 @@ impl ZireaelApp {
                                             .text_color(theme.neutral.text_1)
                                             .child(my_id_fmt),
                                     )
-                                    .child(zr_button(
-                                        "home-copy-id",
-                                        &theme,
-                                        BtnKind::Ghost,
-                                        BtnSize::Compact,
-                                        Some(IconName::Copy),
-                                        "复制",
-                                        cx.listener(move |this, _ev, _w, cx| {
-                                            this.copy_text("识别码", my_id_raw.clone(), cx);
-                                        }),
-                                    )),
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .child(zr_button(
+                                                "home-copy-id",
+                                                &theme,
+                                                BtnKind::Ghost,
+                                                BtnSize::Compact,
+                                                Some(IconName::Copy),
+                                                "复制",
+                                                cx.listener(move |this, _ev, _w, cx| {
+                                                    this.copy_text("识别码", my_id_raw.clone(), cx);
+                                                }),
+                                            ))
+                                            .child(zr_button(
+                                                "home-qr-id",
+                                                &theme,
+                                                BtnKind::Ghost,
+                                                BtnSize::Compact,
+                                                Some(IconName::QrCode),
+                                                "二维码",
+                                                cx.listener(|this, _ev, _w, cx| {
+                                                    this.open_qr_show_device_id(cx);
+                                                }),
+                                            )),
+                                    ),
                             ),
                     )
                     .child(
@@ -389,10 +406,30 @@ impl ZireaelApp {
                             .gap(px(6.0))
                             .child(
                                 div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.neutral.text_2)
-                                    .child("远端机器识别码"),
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.neutral.text_2)
+                                            .child("远端机器识别码"),
+                                    )
+                                    .child(zr_button(
+                                        "home-scan-qr-id",
+                                        &theme,
+                                        BtnKind::Ghost,
+                                        BtnSize::Compact,
+                                        Some(IconName::ScanQrCode),
+                                        "识别二维码",
+                                        cx.listener(|this, _ev, _w, cx| {
+                                            this.open_qr_scan(
+                                                crate::qr_share::QrShareKind::DeviceId,
+                                                cx,
+                                            );
+                                        }),
+                                    )),
                             )
                             .child(self.quick_target_input.clone()),
                     )

@@ -1,5 +1,6 @@
 mod devices;
 mod home;
+mod qr_modal;
 mod settings;
 mod sidebar;
 mod viewer;
@@ -192,6 +193,7 @@ pub struct ZireaelApp {
     pub(super) auth_modal_pw_input: Entity<Input>,
     pub(super) auth_modal_remember: Entity<Checkbox>,
     pub(super) auth_modal_remember_checked: bool,
+    qr_modal: Option<qr_modal::QrModalState>,
 
     // Host & online presence state
     pub(super) status: Option<HostStatusSnapshot>,
@@ -1070,6 +1072,7 @@ impl ZireaelApp {
             auth_modal_pw_input,
             auth_modal_remember,
             auth_modal_remember_checked: true,
+            qr_modal: None,
             status: None,
             online_map: HashMap::new(),
             online_checking: false,
@@ -2767,11 +2770,18 @@ impl ZireaelApp {
                 )
         });
 
+        let qr_modal_el = self.render_qr_modal(cx);
+
         gpui::div()
             .relative()
             .size_full()
             .when_some(self.ui_font.clone(), |el, font| el.font_family(font))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" && this.qr_modal.is_some() {
+                    this.qr_modal = None;
+                    cx.notify();
+                    return;
+                }
                 if ev.keystroke.key == "escape" && this.auth_modal.is_some() {
                     this.auth_modal = None;
                     cx.notify();
@@ -2784,6 +2794,7 @@ impl ZireaelApp {
             }))
             .child(shell)
             .when_some(auth_modal_el, |root, modal| root.child(modal))
+            .when_some(qr_modal_el, |root, modal| root.child(modal))
             .child(PortalLayer)
     }
 
