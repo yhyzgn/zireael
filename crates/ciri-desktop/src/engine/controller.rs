@@ -365,12 +365,10 @@ pub(super) async fn run_controller(
             ctrl_clip_tracker.record_remote(&initial);
         }
     }
-    let clip_poll_ms = if cfg!(target_os = "windows") {
+    let clip_poll_ms = if cfg!(any(target_os = "windows", target_os = "macos")) {
         150
-    } else if cfg!(target_os = "linux") {
-        400
     } else {
-        650
+        400
     };
     let clip_trigger = Arc::new(tokio::sync::Notify::new());
     let (clip_ev_tx, mut clip_ev_rx) = mpsc::unbounded_channel::<LocalClipEvent>();

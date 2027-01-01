@@ -80,8 +80,32 @@ extern "C" {
 
 #[link(name = "objc")]
 extern "C" {
+    fn objc_getClass(name: *const std::ffi::c_char) -> *mut c_void;
     fn sel_registerName(name: *const std::ffi::c_char) -> *mut c_void;
     fn objc_msgSend();
+}
+
+/// Returns `[[NSPasteboard generalPasteboard] changeCount]` (~1µs, zero subprocess spawns)
+/// so macOS clipboard polling only invokes `osascript`/`pbpaste` when the clipboard actually changed.
+pub fn clipboard_sequence_number() -> u32 {
+    unsafe {
+        let cls = objc_getClass(c"NSPasteboard".as_ptr());
+        if cls.is_null() {
+            return 0;
+        }
+        let msg_get_obj: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+            std::mem::transmute(objc_msgSend as *const ());
+        let msg_get_isize: unsafe extern "C" fn(*mut c_void, *mut c_void) -> isize =
+            std::mem::transmute(objc_msgSend as *const ());
+
+        let sel_general = sel_registerName(c"generalPasteboard".as_ptr());
+        let pb = msg_get_obj(cls, sel_general);
+        if pb.is_null() {
+            return 0;
+        }
+        let sel_count = sel_registerName(c"changeCount".as_ptr());
+        msg_get_isize(pb, sel_count) as u32
+    }
 }
 
 /// Excludes a macOS privacy curtain `NSWindow` from ScreenCaptureKit / CGWindowList capture

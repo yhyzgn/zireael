@@ -932,7 +932,7 @@ async fn run_host_session_loop(
     host_fp_hex: String,
     event_tx: Option<async_channel::Sender<HostServiceEvent>>,
 ) -> Result<()> {
-    const MAX_IN_FLIGHT_FRAMES: u8 = 2;
+    const MAX_IN_FLIGHT_FRAMES: u8 = 3;
 
     let policy_path = default_policy_path();
     let peer_fp_hex = ch.peer.fingerprint_hex();
@@ -1292,7 +1292,7 @@ impl Drop for HostEncoderWorker {
     let mut last_frame_sent_at = Instant::now();
     let mut force_send_last_good = false;
 
-    let mut tick = tokio::time::interval(Duration::from_millis(16));
+    let mut tick = tokio::time::interval(Duration::from_millis(8));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_policy_check = Instant::now();
     let wait = Duration::from_secs(15);
@@ -1307,12 +1307,10 @@ impl Drop for HostEncoderWorker {
     }
     let (host_clip_tx, mut host_clip_rx) = mpsc::unbounded_channel::<HostClipEvent>();
     let _host_clip_guard = if can_clip_read || can_file_download {
-        let poll_ms = if cfg!(target_os = "windows") {
+        let poll_ms = if cfg!(any(target_os = "windows", target_os = "macos")) {
             150
-        } else if cfg!(target_os = "linux") {
-            400
         } else {
-            650
+            400
         };
         let handle = tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(poll_ms));

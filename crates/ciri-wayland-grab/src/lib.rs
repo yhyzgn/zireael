@@ -54,14 +54,19 @@ pub use macos::WaylandInputGrabber;
 #[cfg(target_os = "windows")]
 pub use windows::WaylandInputGrabber;
 
-/// Returns a monotonic OS clipboard sequence number when supported (Windows `GetClipboardSequenceNumber`),
+/// Returns a monotonic OS clipboard sequence number when supported
+/// (Windows `GetClipboardSequenceNumber`, macOS `NSPasteboard.changeCount`),
 /// allowing zero-CPU change detection without spawning subprocesses on every poll tick.
 pub fn clipboard_sequence_number() -> Option<u32> {
     #[cfg(target_os = "windows")]
     {
         Some(windows::clipboard_sequence_number())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        Some(macos::clipboard_sequence_number())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         None
     }

@@ -136,11 +136,49 @@ fn rgb24_to_i420_into(
 
                 for local_y in 0..band_rows {
                     let dy = row0 + local_y;
-                    let sy = ((dy * src_h) / h).min(src_h - 1);
-                    let sy2 = (sy + 1).min(src_h - 1);
+                    let sy = if downscaled {
+                        ((dy * src_h) / h).min(src_h - 1)
+                    } else {
+                        dy
+                    };
                     let src_row = &rgb24[sy * src_stride..(sy + 1) * src_stride];
-                    let src_row2 = &rgb24[sy2 * src_stride..(sy2 + 1) * src_stride];
                     let y_row = &mut y_band[local_y * w..(local_y + 1) * w];
+                    if !downscaled {
+                        // Fast contiguous 1:1 path (auto-vectorizes cleanly with zero index tables).
+                        if (local_y & 1) == 0 {
+                            let uv_row = (local_y >> 1) * uv_w;
+                            let u_row = &mut u_band[uv_row..uv_row + uv_w];
+                            let v_row = &mut v_band[uv_row..uv_row + uv_w];
+                            for (pair_idx, px6) in src_row[..w * 3].chunks_exact(6).enumerate() {
+                                let r0 = i32::from(px6[0]);
+                                let g0 = i32::from(px6[1]);
+                                let b0 = i32::from(px6[2]);
+                                let dx = pair_idx << 1;
+                                y_row[dx] =
+                                    (((66 * r0 + 129 * g0 + 25 * b0 + 128) >> 8) + 16) as u8;
+                                u_row[pair_idx] =
+                                    (((-38 * r0 - 74 * g0 + 112 * b0 + 128) >> 8) + 128) as u8;
+                                v_row[pair_idx] =
+                                    (((112 * r0 - 94 * g0 - 18 * b0 + 128) >> 8) + 128) as u8;
+
+                                let r1 = i32::from(px6[3]);
+                                let g1 = i32::from(px6[4]);
+                                let b1 = i32::from(px6[5]);
+                                y_row[dx + 1] =
+                                    (((66 * r1 + 129 * g1 + 25 * b1 + 128) >> 8) + 16) as u8;
+                            }
+                        } else {
+                            for (dx, px3) in src_row[..w * 3].chunks_exact(3).enumerate() {
+                                let r = i32::from(px3[0]);
+                                let g = i32::from(px3[1]);
+                                let b = i32::from(px3[2]);
+                                y_row[dx] = (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8;
+                            }
+                        }
+                        continue;
+                    }
+                    let sy2 = (sy + 1).min(src_h - 1);
+                    let src_row2 = &rgb24[sy2 * src_stride..(sy2 + 1) * src_stride];
                     if (local_y & 1) == 0 {
                         let uv_row = (local_y >> 1) * uv_w;
                         let u_row = &mut u_band[uv_row..uv_row + uv_w];
@@ -234,7 +272,7 @@ impl H264Encoder {
         let threads = std::thread::available_parallelism()
             .map_or(4, |n| n.get().clamp(2, 8) as u16);
         let cfg = EncoderConfig::new()
-            .usage_type(UsageType::ScreenContentRealTime)
+            .usage_type(UsageType::CameraVideoRealTime)
             .complexity(Complexity::Low)
             .rate_control_mode(RateControlMode::Quality)
             .bitrate(BitRate::from_bps(self.bitrate_bps))
