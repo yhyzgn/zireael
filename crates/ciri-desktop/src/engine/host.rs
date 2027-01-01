@@ -1402,7 +1402,14 @@ async fn run_host_session_loop(
                         break;
                     }
                 }
-                if in_flight_frames >= MAX_IN_FLIGHT_FRAMES {
+                // Exact lossless diffing requires strictly 1 frame in flight so encoder `acked.seq`
+                // always matches decoder `front.seq` (preventing `base sequence mismatch`).
+                let max_in_flight = if media_mode == MediaMode::Exact {
+                    1
+                } else {
+                    MAX_IN_FLIGHT_FRAMES
+                };
+                if in_flight_frames >= max_in_flight {
                     if last_frame_sent_at.elapsed() >= Duration::from_secs(2) {
                         in_flight_frames = 0;
                         exact_encoder.reset_baseline();
