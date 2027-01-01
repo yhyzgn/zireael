@@ -10,8 +10,8 @@ use crate::os_icon::{OsKind, os_icon_render_image};
 use crate::storage::{ConnectionProfile, remove_saved_device, toggle_device_favorite};
 
 use super::widgets::{
-    BtnKind, BtnSize, bento_card, meta_pill, page_header, segmented_bar, status_pill, zr_button,
-    zr_button_loading,
+    BtnKind, BtnSize, bento_card, meta_pill, page_header, segmented_bar, sr_icon_button,
+    status_pill, zr_button, zr_button_loading,
 };
 use super::{DeviceFilter, NavPage, SettingsTab, ZireaelApp};
 
@@ -397,6 +397,7 @@ impl ZireaelApp {
             };
 
             let dev_conn = dev.clone();
+            let dev_qr = dev.clone();
             let key_fav = key.clone();
             let key_del = key.clone();
             let dev_name_del = dev.name.clone();
@@ -480,6 +481,16 @@ impl ZireaelApp {
                             "连接",
                             cx.listener(move |this, _ev, window, cx| {
                                 this.connect_saved_device(dev_conn.clone(), window, cx);
+                            }),
+                        ))
+                        .child(sr_icon_button(
+                            ("dev-qr", idx),
+                            &theme,
+                            BtnKind::Secondary,
+                            BtnSize::Compact,
+                            IconName::QrCode,
+                            cx.listener(move |this, _ev, _w, cx| {
+                                this.open_qr_show_saved_device(&dev_qr, cx);
                             }),
                         ))
                         .child(zr_button(

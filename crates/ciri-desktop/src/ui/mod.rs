@@ -194,6 +194,7 @@ pub struct ZireaelApp {
     pub(super) auth_modal_remember: Entity<Checkbox>,
     pub(super) auth_modal_remember_checked: bool,
     qr_modal: Option<qr_modal::QrModalState>,
+    pub(super) qr_fixed_pw_input: Entity<Input>,
 
     // Host & online presence state
     pub(super) status: Option<HostStatusSnapshot>,
@@ -851,6 +852,21 @@ impl ZireaelApp {
                     });
                 })
         });
+        let weak_qr_pw = weak.clone();
+        let qr_fixed_pw_input = cx.new(|cx| {
+            Input::new("", cx)
+                .id("qr-fixed-pw-input")
+                .placeholder("输入本机固定密码以校验")
+                .password()
+                .on_enter(move |_input, _val, window, cx| {
+                    let weak = weak_qr_pw.clone();
+                    window.defer(cx, move |_window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.verify_qr_fixed_password(cx);
+                        });
+                    });
+                })
+        });
         let sw_tray_resident = make_switch(
             "sw-tray-resident",
             settings.tray_resident,
@@ -1073,6 +1089,7 @@ impl ZireaelApp {
             auth_modal_remember,
             auth_modal_remember_checked: true,
             qr_modal: None,
+            qr_fixed_pw_input,
             status: None,
             online_map: HashMap::new(),
             online_checking: false,

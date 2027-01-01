@@ -268,7 +268,7 @@ impl ZireaelApp {
                                                 BtnKind::Ghost,
                                                 BtnSize::Compact,
                                                 Some(IconName::QrCode),
-                                                "二维码",
+                                                "连接二维码",
                                                 cx.listener(|this, _ev, _w, cx| {
                                                     this.open_qr_show_device_id(cx);
                                                 }),
@@ -425,7 +425,7 @@ impl ZireaelApp {
                                         "识别二维码",
                                         cx.listener(|this, _ev, _w, cx| {
                                             this.open_qr_scan(
-                                                crate::qr_share::QrShareKind::DeviceId,
+                                                crate::qr_share::QrShareKind::Connect,
                                                 cx,
                                             );
                                         }),

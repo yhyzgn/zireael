@@ -690,6 +690,10 @@ const SERVER_SHARE_PREFIX: &str = "zr1:";
 const SERVER_SHARE_MAGIC: [u8; 4] = *b"ZRC1";
 const SERVER_SHARE_VERSION: u8 = 1;
 
+const CONNECT_SHARE_PREFIX: &str = "zrc1:";
+const CONNECT_SHARE_MAGIC: [u8; 4] = *b"ZRN1";
+const CONNECT_SHARE_VERSION: u8 = 1;
+
 const PREFS_SHARE_PREFIX: &str = "zrp1:";
 const PREFS_SHARE_MAGIC: [u8; 4] = *b"ZRP1";
 const PREFS_SHARE_VERSION: u8 = 1;
@@ -845,6 +849,80 @@ pub fn decode_server_config_code(input: &str) -> Result<ServerConfigShare> {
     }
     if share.s.trim().is_empty() || share.r.trim().is_empty() {
         bail!("配置码缺少服务器或中继地址");
+    }
+    Ok(share)
+}
+
+/// Built-in shareable full remote-connect payload encoded as a `zrc1:<base64url>` token.
+/// Carries device ID, optional password (temp or fixed), optional device name/OS, and optional
+/// server coordinates so the receiving client can connect in one scan/paste.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectConfigShare {
+    pub v: u8,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pw: String,
+    /// `"none"` | `"temp"` | `"fixed"`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pm: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub n: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub os: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub s: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub r: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub k: String,
+    #[serde(default = "default_true")]
+    pub p: bool,
+}
+
+/// Encodes a full remote-connect payload into an integrity-checked `zrc1:<base64url>` token.
+pub fn encode_connect_config_code(payload: &ConnectConfigShare) -> Result<String> {
+    let id = normalize_device_id(&payload.id);
+    if id.is_empty() {
+        bail!("缺少有效的设备识别码");
+    }
+    let mut normalized = payload.clone();
+    normalized.v = CONNECT_SHARE_VERSION;
+    normalized.id = id;
+    let json = serde_json::to_vec(&normalized).context("序列化连接配置失败")?;
+    let digest = Sha256::digest(&json);
+    let checksum: [u8; 4] = [digest[0], digest[1], digest[2], digest[3]];
+
+    let masked = mask_server_share_bytes(&json, &checksum);
+    let mut raw = Vec::with_capacity(8 + masked.len());
+    raw.extend_from_slice(&CONNECT_SHARE_MAGIC);
+    raw.extend_from_slice(&checksum);
+    raw.extend_from_slice(&masked);
+    Ok(format!("{CONNECT_SHARE_PREFIX}{}", base64url_encode(&raw)))
+}
+
+/// Decodes and verifies a `zrc1:<base64url>` full remote-connect token.
+pub fn decode_connect_config_code(input: &str) -> Result<ConnectConfigShare> {
+    let trimmed = input.trim();
+    let body = trimmed
+        .strip_prefix(CONNECT_SHARE_PREFIX)
+        .ok_or_else(|| anyhow::anyhow!("不是有效的飞燕连接码（缺少 zrc1: 前缀）"))?;
+    let raw = base64url_decode(body).context("连接码 Base64 解码失败，可能复制不完整")?;
+    if raw.len() < 9 || raw[..4] != CONNECT_SHARE_MAGIC {
+        bail!("连接码格式无效或版本不受支持");
+    }
+    let checksum: [u8; 4] = [raw[4], raw[5], raw[6], raw[7]];
+    let plain = mask_server_share_bytes(&raw[8..], &checksum);
+    let digest = Sha256::digest(&plain);
+    if digest[..4] != checksum {
+        bail!("连接码校验失败（内容已被截断或篡改）");
+    }
+    let share: ConnectConfigShare =
+        serde_json::from_slice(&plain).context("解析连接码载荷失败")?;
+    if share.v != CONNECT_SHARE_VERSION {
+        bail!("不支持的连接码版本 v{}", share.v);
+    }
+    if normalize_device_id(&share.id).is_empty() {
+        bail!("连接码缺少有效的设备识别码");
     }
     Ok(share)
 }
