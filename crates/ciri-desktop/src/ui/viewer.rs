@@ -69,11 +69,33 @@ impl ZireaelApp {
                 if !this.input_active() {
                     return;
                 }
+                // Always synchronize modifier state from KeyDownEvent (Windows GPUI may deliver
+                // KeyDownEvent with modifiers set without a preceding ModifiersChangedEvent).
+                let next_mods = ModifierState {
+                    control: ev.keystroke.modifiers.control,
+                    shift: ev.keystroke.modifiers.shift,
+                    alt: ev.keystroke.modifiers.alt,
+                    super_key: ev.keystroke.modifiers.platform,
+                };
+                let mod_diffs = diff_modifiers(this.mod_state, next_mods);
+                this.mod_state = next_mods;
+                if let Some(session) = &this.session {
+                    for (ks, down) in mod_diffs {
+                        session.send(EngineCommand::KeySym { keysym: ks, down });
+                    }
+                }
                 if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
                     && ev.keystroke.key.eq_ignore_ascii_case("v")
                 {
                     if let Some(session) = &this.session {
                         session.send(EngineCommand::FlushPendingClipboardOffer);
+                    }
+                }
+                if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
+                    && ev.keystroke.key.eq_ignore_ascii_case("c")
+                {
+                    if let Some(session) = &this.session {
+                        session.send(EngineCommand::SyncClipboardNow);
                     }
                 }
                 if let Some(ks) = keystroke_to_x11_keysym(
@@ -101,6 +123,19 @@ impl ZireaelApp {
                             keysym: ks,
                             down: false,
                         });
+                    }
+                }
+                let next_mods = ModifierState {
+                    control: ev.keystroke.modifiers.control,
+                    shift: ev.keystroke.modifiers.shift,
+                    alt: ev.keystroke.modifiers.alt,
+                    super_key: ev.keystroke.modifiers.platform,
+                };
+                let mod_diffs = diff_modifiers(this.mod_state, next_mods);
+                this.mod_state = next_mods;
+                if let Some(session) = &this.session {
+                    for (ks, down) in mod_diffs {
+                        session.send(EngineCommand::KeySym { keysym: ks, down });
                     }
                 }
             }))
@@ -233,11 +268,61 @@ impl ZireaelApp {
             },
         );
 
+        let next_preset = match self.quality_preset {
+            QualityPreset::Fast720 => QualityPreset::Balanced900,
+            QualityPreset::Balanced900 => QualityPreset::Sharp1080,
+            QualityPreset::Sharp1080 => QualityPreset::Exact4K,
+            QualityPreset::Exact4K => QualityPreset::Fast720,
+        };
+        let privacy_on = self.remote_privacy_active;
         let mut right_group = div()
             .flex()
             .items_center()
             .gap(px(8.0))
+            .child(zr_button(
+                "stage-quality-cycle",
+                &theme,
+                BtnKind::Secondary,
+                BtnSize::Compact,
+                Some(IconName::Sparkles),
+                self.quality_preset.label(),
+                cx.listener(move |this, _ev, _w, cx| {
+                    this.apply_quality_preset(next_preset, cx);
+                }),
+            ))
             .child(scale_bar)
+            .child(zr_button(
+                "stage-privacy-toggle",
+                &theme,
+                if privacy_on {
+                    BtnKind::PrimarySoft
+                } else {
+                    BtnKind::Secondary
+                },
+                BtnSize::Compact,
+                Some(if privacy_on {
+                    IconName::Eye
+                } else {
+                    IconName::EyeOff
+                }),
+                if privacy_on { "隐私中" } else { "隐私屏" },
+                cx.listener(move |this, _ev, _w, cx| {
+                    if let Some(s) = &this.session {
+                        s.send(EngineCommand::HostAction(HostActionKind::SetPrivacyMode(
+                            !privacy_on,
+                        )));
+                        this.show_stage_toast(
+                            false,
+                            if !privacy_on {
+                                "正在开启远端隐私黑屏..."
+                            } else {
+                                "正在关闭远端隐私黑屏..."
+                            },
+                            cx,
+                        );
+                    }
+                }),
+            ))
             .child(sr_icon_button(
                 "stage-fs",
                 &theme,
@@ -283,21 +368,34 @@ impl ZireaelApp {
             ));
         }
 
-        right_group = right_group.child(zr_button(
-            "stage-control-center",
-            &theme,
-            if cc_open {
-                BtnKind::PrimarySoft
-            } else {
-                BtnKind::Primary
-            },
-            BtnSize::Compact,
-            Some(IconName::SlidersHorizontal),
-            if cc_open { "收起" } else { "控制中心" },
-            cx.listener(|this, _ev, _window, cx| {
-                this.set_control_center_open(!this.control_center_open, cx);
-            }),
-        ));
+        right_group = right_group
+            .child(zr_button(
+                "stage-control-center",
+                &theme,
+                if cc_open {
+                    BtnKind::PrimarySoft
+                } else {
+                    BtnKind::Secondary
+                },
+                BtnSize::Compact,
+                Some(IconName::SlidersHorizontal),
+                if cc_open { "收起" } else { "控制中心" },
+                cx.listener(|this, _ev, _window, cx| {
+                    this.set_control_center_open(!this.control_center_open, cx);
+                }),
+            ))
+            .child(zr_button(
+                "stage-disconnect",
+                &theme,
+                BtnKind::DangerSoft,
+                BtnSize::Compact,
+                Some(IconName::PowerOff),
+                "断开",
+                cx.listener(|this, _ev, window, cx| {
+                    this.stop_viewer(window);
+                    cx.notify();
+                }),
+            ));
 
         div()
             .flex()
@@ -310,6 +408,12 @@ impl ZireaelApp {
             .bg(theme.neutral.card)
             .border_b_1()
             .border_color(theme.neutral.border)
+            .on_mouse_move(cx.listener(|this, _ev: &MouseMoveEvent, _w, _cx| {
+                if this.stage_hovered {
+                    this.stage_hovered = false;
+                    this.sync_grab_hardware();
+                }
+            }))
             .child(left_group)
             .child(telemetry_pill)
             .child(right_group)
@@ -677,166 +781,6 @@ impl ZireaelApp {
                 }),
             ));
 
-        // Clipboard & Input tools
-        let mut tools_row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.0))
-            .child(zr_button(
-                "cc-clip-push",
-                &theme,
-                BtnKind::Secondary,
-                BtnSize::Compact,
-                Some(IconName::Upload),
-                "推送剪贴板",
-                cx.listener(|this, _ev, _w, cx| {
-                    let text = cx.read_from_clipboard().and_then(|item| item.text());
-                    if let Some(t) = text {
-                        if let Some(s) = &this.session {
-                            s.send(EngineCommand::PushClipboard(t));
-                            this.show_stage_toast(false, "已推送剪贴板到远端", cx);
-                        }
-                    } else {
-                        this.show_stage_toast(true, "本机剪贴板为空", cx);
-                    }
-                }),
-            ))
-            .child(zr_button(
-                "cc-clip-pull",
-                &theme,
-                BtnKind::Secondary,
-                BtnSize::Compact,
-                Some(IconName::Download),
-                "拉取剪贴板",
-                cx.listener(|this, _ev, _w, cx| {
-                    if let Some(s) = &this.session {
-                        s.send(EngineCommand::PullClipboard);
-                        this.show_stage_toast(false, "正在拉取远端剪贴板...", cx);
-                    }
-                }),
-            ));
-
-        if can_input {
-            tools_row = tools_row
-                .child(zr_button(
-                    "cc-input-mute",
-                    &theme,
-                    if input_muted {
-                        BtnKind::WarningSoft
-                    } else {
-                        BtnKind::Secondary
-                    },
-                    BtnSize::Compact,
-                    None,
-                    if input_muted {
-                        "恢复输入"
-                    } else {
-                        "暂停输入"
-                    },
-                    cx.listener(|this, _ev, _w, cx| {
-                        this.input_muted = !this.input_muted;
-                        if this.input_muted {
-                            this.grab_requested = false;
-                            this.release_remote_input();
-                        }
-                        this.sync_grab_hardware();
-                        this.show_stage_toast(
-                            false,
-                            if this.input_muted {
-                                "已暂停远端键鼠输入"
-                            } else {
-                                "已恢复远端键鼠输入"
-                            },
-                            cx,
-                        );
-                    }),
-                ))
-                .child(zr_button(
-                    "cc-release-keys",
-                    &theme,
-                    BtnKind::Secondary,
-                    BtnSize::Compact,
-                    None,
-                    "释放卡键",
-                    cx.listener(|this, _ev, _w, cx| {
-                        this.release_remote_input();
-                        this.show_stage_toast(false, "已重置远端修饰键与按键状态", cx);
-                    }),
-                ));
-        }
-
-        let privacy_on = self.remote_privacy_active;
-        let host_power_row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.0))
-            .child(zr_button(
-                "cc-privacy-toggle",
-                &theme,
-                if privacy_on {
-                    BtnKind::PrimarySoft
-                } else {
-                    BtnKind::Secondary
-                },
-                BtnSize::Compact,
-                Some(if privacy_on {
-                    IconName::Eye
-                } else {
-                    IconName::EyeOff
-                }),
-                if privacy_on {
-                    "关闭隐私黑屏"
-                } else {
-                    "隐私黑屏"
-                },
-                cx.listener(move |this, _ev, _w, cx| {
-                    if let Some(s) = &this.session {
-                        s.send(EngineCommand::HostAction(HostActionKind::SetPrivacyMode(
-                            !privacy_on,
-                        )));
-                        this.show_stage_toast(
-                            false,
-                            if !privacy_on {
-                                "正在请求远端开启隐私黑屏..."
-                            } else {
-                                "正在请求远端关闭隐私黑屏..."
-                            },
-                            cx,
-                        );
-                    }
-                }),
-            ))
-            .child(zr_button(
-                "cc-remote-lock",
-                &theme,
-                BtnKind::Secondary,
-                BtnSize::Compact,
-                Some(IconName::Lock),
-                "远程锁屏",
-                cx.listener(|this, _ev, _w, cx| {
-                    if let Some(s) = &this.session {
-                        s.send(EngineCommand::HostAction(HostActionKind::LockScreen));
-                        this.show_stage_toast(false, "已发送远程锁屏指令", cx);
-                    }
-                }),
-            ))
-            .child(zr_button(
-                "cc-remote-unlock",
-                &theme,
-                BtnKind::Secondary,
-                BtnSize::Compact,
-                Some(IconName::KeyRound),
-                "远程解锁",
-                cx.listener(|this, _ev, _w, cx| {
-                    if let Some(s) = &this.session {
-                        s.send(EngineCommand::HostAction(HostActionKind::UnlockScreen));
-                        this.show_stage_toast(false, "已发送远程解锁指令", cx);
-                    }
-                }),
-            ));
-
         let term_active = self.term_open;
         let mut term_box = div()
             .flex()
@@ -972,11 +916,8 @@ impl ZireaelApp {
             .child(cc_section(&theme, "清晰度", q_bar))
             .child(cc_section(&theme, "传输模式", m_bar))
             .child(cc_section(&theme, "画面与视图", view_row))
-            .child(cc_section(&theme, "远端隐私与锁屏", host_power_row))
             .child(cc_section(&theme, "零 SSH 远程终端", term_box))
-            .child(cc_section(&theme, "加密端口转发 (-L)", pf_box))
-            .child(Divider::new())
-            .child(tools_row);
+            .child(cc_section(&theme, "加密端口转发 (-L)", pf_box));
 
         let footer = div()
             .flex()
@@ -1064,6 +1005,10 @@ impl ZireaelApp {
             .bg(gpui::rgb(0x080C12))
             .overflow_hidden()
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _window, cx| {
+                if !this.stage_hovered {
+                    this.stage_hovered = true;
+                    this.sync_grab_hardware();
+                }
                 if this.fit_mode == FitMode::Actual && !this.control_center_open {
                     let b = this.canvas_bounds.get();
                     if let Some((fx, fy)) = canvas_cursor_frac(

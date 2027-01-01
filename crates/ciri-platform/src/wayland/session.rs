@@ -412,16 +412,16 @@ pub async fn open_portal_session(
         src_opts.insert("multiple", Value::from(opts.allow_multiple));
         if probe
             .screencast_available_cursor_modes
-            .is_some_and(|m| (m & CURSOR_MODE_HIDDEN) != 0)
-        {
-            // Keep remote cursor out of the video stream so controllers render a single
-            // zero-latency local hardware cursor with zero double-cursor ghosting.
-            src_opts.insert("cursor_mode", Value::from(CURSOR_MODE_HIDDEN));
-        } else if probe
-            .screencast_available_cursor_modes
             .is_some_and(|m| (m & CURSOR_MODE_EMBEDDED) != 0)
         {
+            // Embed the remote host cursor in the video stream so controllers see the exact
+            // remote cursor shape while hiding their own local OS cursor over the video stage.
             src_opts.insert("cursor_mode", Value::from(CURSOR_MODE_EMBEDDED));
+        } else if probe
+            .screencast_available_cursor_modes
+            .is_some_and(|m| (m & CURSOR_MODE_HIDDEN) != 0)
+        {
+            src_opts.insert("cursor_mode", Value::from(CURSOR_MODE_HIDDEN));
         }
         if opts.target == PortalPersistTarget::ScreenCast
             && opts.allow_persist

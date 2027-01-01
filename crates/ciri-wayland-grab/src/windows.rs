@@ -87,11 +87,20 @@ extern "system" {
     fn TranslateMessage(lp_msg: *const Msg) -> i32;
     fn DispatchMessageW(lp_msg: *const Msg) -> isize;
     fn GetAsyncKeyState(v_key: i32) -> i16;
+    fn GetWindowThreadProcessId(hwnd: *mut c_void, lpdw_process_id: *mut u32) -> u32;
+    fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
+    fn ShowCursor(b_show: i32) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentThreadId() -> u32;
 }
 
 enum GrabCmd {
     SetShortcutsInhibit(bool),
     SetPointerConfine(bool),
+    SetCursorHidden(bool),
     Shutdown,
 }
 
@@ -162,15 +171,42 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 return false;
             }
 
-            // Swallow Windows shell escape hotkeys while grabbed and focused so they do not
-            // open the local Start menu / Alt+Tab switcher.
+            // Swallow Windows shell escape hotkeys while grabbed and focused, and forward them
+            // directly to the remote host so Win / Alt+Tab / Win+L work seamlessly on the remote OS.
             let alt_down = (kb.flags & LLKHF_ALTDOWN) != 0;
             let ctrl_down = (GetAsyncKeyState(VK_LCONTROL as i32) as u16 & 0x8000) != 0;
             let is_win_key = kb.vk_code == VK_LWIN || kb.vk_code == VK_RWIN;
             let is_alt_tab = alt_down && kb.vk_code == VK_TAB;
             let is_alt_esc = alt_down && kb.vk_code == VK_ESCAPE;
             let is_ctrl_esc = ctrl_down && kb.vk_code == VK_ESCAPE;
-            is_win_key || is_alt_tab || is_alt_esc || is_ctrl_esc
+            if is_win_key && (is_down || is_up) {
+                (ctx.on_event)(GrabEvent::ForwardedKey {
+                    keysym: 0xFFEB, // X11 Super_L
+                    down: is_down,
+                });
+                return true;
+            }
+            if is_alt_tab && (is_down || is_up) {
+                if is_down {
+                    (ctx.on_event)(GrabEvent::ForwardedKey {
+                        keysym: 0xFFE9, // X11 Alt_L
+                        down: true,
+                    });
+                }
+                (ctx.on_event)(GrabEvent::ForwardedKey {
+                    keysym: 0xFF09, // X11 Tab
+                    down: is_down,
+                });
+                return true;
+            }
+            if (is_alt_esc || is_ctrl_esc) && (is_down || is_up) {
+                (ctx.on_event)(GrabEvent::ForwardedKey {
+                    keysym: 0xFF1B, // X11 Escape
+                    down: is_down,
+                });
+                return true;
+            }
+            false
         });
 
         if swallow {
@@ -218,6 +254,10 @@ impl WaylandInputGrabber {
 
     pub fn set_pointer_confine(&self, enable: bool) {
         let _ = self.cmd_tx.send(GrabCmd::SetPointerConfine(enable));
+    }
+
+    pub fn set_cursor_hidden(&self, hidden: bool) {
+        let _ = self.cmd_tx.send(GrabCmd::SetCursorHidden(hidden));
     }
 }
 
@@ -317,6 +357,28 @@ where
     };
 
     let mut shutdown = false;
+    let mut cursor_wanted_hidden = false;
+    let mut cursor_currently_hidden = false;
+    let my_tid = unsafe { GetCurrentThreadId() };
+    let win_tid = unsafe { GetWindowThreadProcessId(hwnd_usize as *mut c_void, ptr::null_mut()) };
+    let attached = if win_tid != 0 && win_tid != my_tid {
+        unsafe { AttachThreadInput(my_tid, win_tid, 1) != 0 }
+    } else {
+        false
+    };
+
+    let sync_cursor = |want_hidden: bool, cur_hidden: &mut bool| unsafe {
+        let focused = (GetForegroundWindow() as usize) == hwnd_usize;
+        let should_hide = want_hidden && focused;
+        if should_hide && !*cur_hidden {
+            while ShowCursor(0) >= 0 {}
+            *cur_hidden = true;
+        } else if !should_hide && *cur_hidden {
+            while ShowCursor(1) < 0 {}
+            *cur_hidden = false;
+        }
+    };
+
     while !shutdown {
         // Pump Win32 hook messages immediately so `WH_KEYBOARD_LL` never stalls the OS input queue.
         unsafe {
@@ -342,6 +404,10 @@ where
                         emit_on_thread(GrabEvent::PointerConfineChanged(clipped));
                     }
                 }
+                GrabCmd::SetCursorHidden(hidden) => {
+                    cursor_wanted_hidden = hidden;
+                    sync_cursor(cursor_wanted_hidden, &mut cursor_currently_hidden);
+                }
                 GrabCmd::Shutdown => {
                     shutdown = true;
                     break;
@@ -353,6 +419,8 @@ where
             break;
         }
 
+        sync_cursor(cursor_wanted_hidden, &mut cursor_currently_hidden);
+
         // Keep `ClipCursor` synced with window moves/resizes and fail-safe release on focus loss.
         if confine_active.load(Ordering::Relaxed) {
             let still_clipped = apply_clip_cursor(hwnd_usize, true);
@@ -363,6 +431,13 @@ where
         }
 
         thread::sleep(Duration::from_millis(12));
+    }
+
+    sync_cursor(false, &mut cursor_currently_hidden);
+    if attached {
+        unsafe {
+            let _ = AttachThreadInput(my_tid, win_tid, 0);
+        }
     }
 
     unsafe {

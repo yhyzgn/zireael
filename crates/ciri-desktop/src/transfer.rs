@@ -174,7 +174,7 @@ pub fn read_system_clipboard_blocking() -> Result<String> {
                 "-WindowStyle",
                 "Hidden",
                 "-Command",
-                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw",
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $t = Get-Clipboard -Raw; if ($null -ne $t) { [Console]::Out.Write($t) }",
             ])
             .output()
             .context("clipboard read requires PowerShell")?;
@@ -192,7 +192,12 @@ pub fn read_system_clipboard_blocking() -> Result<String> {
 pub fn write_system_clipboard_blocking(text: &str) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
-        if let Ok(mut child) = Command::new("wl-copy").stdin(Stdio::piped()).spawn() {
+        if let Ok(mut child) = Command::new("wl-copy")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
             if let Some(mut stdin) = child.stdin.take() {
                 let _ = stdin.write_all(text.as_bytes());
             }
@@ -203,6 +208,8 @@ pub fn write_system_clipboard_blocking(text: &str) -> Result<()> {
         let mut child = Command::new("xclip")
             .args(["-i", "-selection", "clipboard"])
             .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
             .context("clipboard write requires wl-copy or xclip")?;
         if let Some(mut stdin) = child.stdin.take() {

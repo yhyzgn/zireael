@@ -1054,26 +1054,26 @@ async fn run_host_session_loop(
     }
     let (host_clip_tx, mut host_clip_rx) = mpsc::unbounded_channel::<HostClipEvent>();
     let _host_clip_guard = if can_clip_read || can_file_download {
-        let poll_ms = if cfg!(target_os = "linux") { 1200 } else { 2500 };
+        let poll_ms = if cfg!(target_os = "linux") { 400 } else { 650 };
         let handle = tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(poll_ms));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut tick_count: u64 = 0;
             loop {
                 interval.tick().await;
-                let mut sent_files = false;
-                if can_file_download {
+                tick_count = tick_count.wrapping_add(1);
+                if can_file_download && (cfg!(target_os = "linux") || tick_count % 3 == 0) {
                     if let Ok(Ok(files)) =
                         tokio::task::spawn_blocking(read_system_clipboard_files_blocking).await
                     {
-                        if !files.is_empty() {
-                            sent_files = true;
-                            if host_clip_tx.send(HostClipEvent::Files(files)).is_err() {
-                                break;
-                            }
+                        if !files.is_empty()
+                            && host_clip_tx.send(HostClipEvent::Files(files)).is_err()
+                        {
+                            break;
                         }
                     }
                 }
-                if !sent_files && can_clip_read {
+                if can_clip_read {
                     if let Ok(Ok(text)) =
                         tokio::task::spawn_blocking(read_system_clipboard_blocking).await
                     {

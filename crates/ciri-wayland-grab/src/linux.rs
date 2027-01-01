@@ -28,6 +28,7 @@ use crate::{GrabCapabilities, GrabError, GrabEvent};
 enum GrabCmd {
     SetShortcutsInhibit(bool),
     SetPointerConfine(bool),
+    SetCursorHidden(bool),
     Shutdown,
 }
 
@@ -81,6 +82,10 @@ impl WaylandInputGrabber {
     pub fn set_pointer_confine(&self, enable: bool) {
         let _ = self.cmd_tx.send(GrabCmd::SetPointerConfine(enable));
     }
+
+    pub fn set_cursor_hidden(&self, hidden: bool) {
+        let _ = self.cmd_tx.send(GrabCmd::SetCursorHidden(hidden));
+    }
 }
 
 impl Drop for WaylandInputGrabber {
@@ -101,6 +106,8 @@ struct GrabState<F> {
     pointer_mgr: Option<ZwpPointerConstraintsV1>,
     inhibitor: Option<ZwpKeyboardShortcutsInhibitorV1>,
     confined_pointer: Option<ZwpConfinedPointerV1>,
+    cursor_hidden: bool,
+    last_pointer_enter_serial: Option<u32>,
     trigger: RightCtrlTrigger,
     debug: bool,
     on_event: F,
@@ -206,6 +213,8 @@ fn run_grab_worker<F: Fn(GrabEvent) + Send + 'static>(
         pointer_mgr: None,
         inhibitor: None,
         confined_pointer: None,
+        cursor_hidden: false,
+        last_pointer_enter_serial: None,
         trigger: RightCtrlTrigger::default(),
         debug: std::env::var_os("ZR_GRAB_DEBUG").is_some()
             || std::env::var_os("ZR_TIMING").is_some(),
@@ -254,6 +263,15 @@ fn apply_cmd<F: Fn(GrabEvent) + 'static>(
     match cmd {
         GrabCmd::SetShortcutsInhibit(enable) => state.set_shortcuts_inhibit(enable, qh),
         GrabCmd::SetPointerConfine(enable) => state.set_pointer_confine(enable, qh),
+        GrabCmd::SetCursorHidden(hidden) => {
+            state.cursor_hidden = hidden;
+            if hidden {
+                if let (Some(ptr), Some(serial)) = (&state.pointer, state.last_pointer_enter_serial)
+                {
+                    ptr.set_cursor(serial, None, 0, 0);
+                }
+            }
+        }
         GrabCmd::Shutdown => *should_stop = true,
     }
 }
@@ -369,13 +387,20 @@ impl<F: Fn(GrabEvent) + 'static> Dispatch<WlKeyboard, ()> for GrabState<F> {
 
 impl<F: Fn(GrabEvent) + 'static> Dispatch<WlPointer, ()> for GrabState<F> {
     fn event(
-        _: &mut Self,
-        _: &WlPointer,
-        _: wl_pointer::Event,
+        state: &mut Self,
+        pointer: &WlPointer,
+        event: wl_pointer::Event,
         _: &(),
-        _: &Connection,
+        conn: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if let wl_pointer::Event::Enter { serial, .. } = event {
+            state.last_pointer_enter_serial = Some(serial);
+            if state.cursor_hidden {
+                pointer.set_cursor(serial, None, 0, 0);
+                let _ = conn.flush();
+            }
+        }
     }
 }
 

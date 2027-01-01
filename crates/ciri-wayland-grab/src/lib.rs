@@ -42,6 +42,9 @@ pub enum GrabEvent {
     ShortcutsInhibitChanged(bool),
     PointerConfineChanged(bool),
     RightCtrlPressed { released_active_grab: bool },
+    /// System shortcut key intercepted at OS hook level (e.g., Win, Alt+Tab) to be forwarded
+    /// directly to the remote host instead of triggering locally.
+    ForwardedKey { keysym: i32, down: bool },
 }
 
 #[cfg(target_os = "linux")]

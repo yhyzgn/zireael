@@ -330,7 +330,7 @@ pub(super) async fn run_controller(
             ctrl_clip_tracker.record_remote(&initial);
         }
     }
-    let clip_poll_ms = if cfg!(target_os = "linux") { 1200 } else { 2500 };
+    let clip_poll_ms = if cfg!(target_os = "linux") { 400 } else { 650 };
     let clip_trigger = Arc::new(tokio::sync::Notify::new());
     let (clip_ev_tx, mut clip_ev_rx) = mpsc::unbounded_channel::<LocalClipEvent>();
     let clip_bg_task = if !file_only {
@@ -338,19 +338,22 @@ pub(super) async fn run_controller(
         Some(tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(clip_poll_ms));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut tick_count: u64 = 0;
             loop {
-                tokio::select! {
-                    _ = tick.tick() => {}
-                    _ = trig.notified() => {}
-                }
-                if let Ok(Ok(files)) =
-                    tokio::task::spawn_blocking(read_system_clipboard_files_blocking).await
-                {
-                    if !files.is_empty() {
-                        if clip_ev_tx.send(LocalClipEvent::Files(files)).is_err() {
+                let forced = tokio::select! {
+                    _ = tick.tick() => false,
+                    _ = trig.notified() => true,
+                };
+                tick_count = tick_count.wrapping_add(1);
+                if forced || cfg!(target_os = "linux") || tick_count % 3 == 0 {
+                    if let Ok(Ok(files)) =
+                        tokio::task::spawn_blocking(read_system_clipboard_files_blocking).await
+                    {
+                        if !files.is_empty()
+                            && clip_ev_tx.send(LocalClipEvent::Files(files)).is_err()
+                        {
                             break;
                         }
-                        continue;
                     }
                 }
                 if let Ok(Ok(text)) =
@@ -431,13 +434,6 @@ pub(super) async fn run_controller(
                     EngineCommand::ReleaseAllInput if can_input => {
                         pointer_mailbox.clear();
                         let _ = send_msg(&mut ch, &SessionMessage::ReleaseAllInput).await;
-                    }
-                    EngineCommand::PushClipboard(text) => {
-                        ctrl_clip_tracker.record_remote(&text);
-                        let _ = send_msg(&mut ch, &SessionMessage::ClipboardText { text }).await;
-                    }
-                    EngineCommand::PullClipboard => {
-                        let _ = send_msg(&mut ch, &SessionMessage::ClipboardPullReq).await;
                     }
                     EngineCommand::SyncClipboardNow if !file_only => {
                         clip_trigger.notify_one();
@@ -623,6 +619,19 @@ pub(super) async fn run_controller(
                     _ => {}
                 }
             }
+            _ = pointer_mailbox.notified(), if can_input => {
+                if let Some(pointer) = pointer_mailbox.take() {
+                    let _ = send_msg(
+                        &mut ch,
+                        &SessionMessage::PointerAbs {
+                            stream_node_id: pointer.node_id,
+                            x: pointer.x,
+                            y: pointer.y,
+                        },
+                    )
+                    .await;
+                }
+            }
             msg_res = recv_msg(&mut ch, wait) => {
                 let msg = match msg_res {
                     Ok(m) => m,
@@ -649,6 +658,7 @@ pub(super) async fn run_controller(
                         }
                         #[cfg(feature = "h264")]
                         {
+                            let _ = captured_at_ms;
                             // Acknowledge immediately so the host can capture & encode frame N+1
                             // in parallel while we decode and upload frame N.
                             send_msg(&mut ch, &SessionMessage::AckFrame { epoch, seq }).await?;
@@ -673,7 +683,6 @@ pub(super) async fn run_controller(
                                         coded_width,
                                         coded_height,
                                         wire_bytes,
-                                        captured_at_ms: Some(captured_at_ms),
                                         decoded_at_ms: now_epoch_ms(),
                                         decode_ms,
                                     },
@@ -742,7 +751,6 @@ pub(super) async fn run_controller(
                                         coded_width: width,
                                         coded_height: height,
                                         wire_bytes: exact_wire_bytes,
-                                        captured_at_ms: None,
                                         decoded_at_ms: now_epoch_ms(),
                                         decode_ms,
                                     },
@@ -1032,19 +1040,6 @@ pub(super) async fn run_controller(
                         bail!("会话已被被控端撤销: {reason}");
                     }
                     _ => {}
-                }
-            }
-            _ = pointer_mailbox.notified(), if can_input => {
-                if let Some(pointer) = pointer_mailbox.take() {
-                    let _ = send_msg(
-                        &mut ch,
-                        &SessionMessage::PointerAbs {
-                            stream_node_id: pointer.node_id,
-                            x: pointer.x,
-                            y: pointer.y,
-                        },
-                    )
-                    .await;
                 }
             }
             Some(clip_ev) = clip_ev_rx.recv(), if !file_only => {

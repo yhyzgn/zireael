@@ -582,20 +582,7 @@ impl ZireaelApp {
             resolved.password = fallback_pw;
         }
         if resolved.password.is_empty() {
-            let target_str = if let Some(d) = resolved.direct.clone().filter(|s| !s.is_empty()) {
-                d
-            } else {
-                format_device_id(&resolved.peer_id)
-            };
-            self.quick_target_input
-                .update(cx, |input, cx| input.set_value(target_str, cx));
-            self.quick_name_input
-                .update(cx, |input, cx| input.set_value(resolved.name.clone(), cx));
-            self.quick_password_input
-                .update(cx, |input, cx| input.set_value("", cx));
-            self.nav = NavPage::Remote;
-            self.notify_info(format!("请输入「{}」的访问密码后连接", resolved.name), cx);
-            cx.notify();
+            self.open_auth_modal(resolved, file_only, None, cx);
             return;
         }
         if file_only {

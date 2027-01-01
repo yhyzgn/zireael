@@ -125,9 +125,17 @@ pub(super) struct FileTransferProgressState {
     pub bytes_per_sec: u64,
 }
 
+#[derive(PartialEq, Eq)]
 enum ScreenMode {
     Shell,
     Viewer,
+}
+
+#[derive(Clone)]
+pub(super) struct AuthModalState {
+    pub profile: ConnectionProfile,
+    pub file_only: bool,
+    pub error_hint: Option<String>,
 }
 
 pub struct ZireaelApp {
@@ -193,6 +201,10 @@ pub struct ZireaelApp {
     pub(super) term_open: bool,
     pub(super) term_output: String,
     pub(super) active_forwards: Vec<(u16, u16)>,
+    pub(super) auth_modal: Option<AuthModalState>,
+    pub(super) auth_modal_pw_input: Entity<Input>,
+    pub(super) auth_modal_remember: Entity<Checkbox>,
+    pub(super) auth_modal_remember_checked: bool,
 
     // Host & online presence state
     pub(super) status: Option<HostStatusSnapshot>,
@@ -247,6 +259,7 @@ pub struct ZireaelApp {
     pub(super) shortcuts_inhibited: bool,
     pub(super) pointer_confine_wanted: bool,
     pub(super) pointer_confined: bool,
+    pub(super) stage_hovered: bool,
 
     // Live frame + honest HUD metrics
     pub(super) current_frame: Option<PresentedFrame>,
@@ -818,6 +831,32 @@ impl ZireaelApp {
                 .id("viewer-pf-remote")
                 .placeholder("远端端口如 8080")
         });
+        let weak_auth_pw = weak.clone();
+        let auth_modal_pw_input = cx.new(|cx| {
+            Input::new("", cx)
+                .id("auth-modal-pw-input")
+                .placeholder("输入对方的临时密码或固定密码，回车连接")
+                .password()
+                .on_enter(move |_input, _val, window, cx| {
+                    let weak = weak_auth_pw.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.submit_auth_modal(window, cx);
+                        });
+                    });
+                })
+        });
+        let weak_auth_rem = weak.clone();
+        let auth_modal_remember = cx.new(|cx| {
+            Checkbox::new(true, cx)
+                .label("记住此设备的访问密码")
+                .on_change(move |checked, _w, cx| {
+                    let _ = weak_auth_rem.update(cx, |this, cx| {
+                        this.auth_modal_remember_checked = checked;
+                        cx.notify();
+                    });
+                })
+        });
         let sw_tray_resident = make_switch(
             "sw-tray-resident",
             settings.tray_resident,
@@ -960,8 +999,10 @@ impl ZireaelApp {
                 } else {
                     if let Some(g) = &view.grabber {
                         g.set_pointer_confine(false);
+                        g.set_cursor_hidden(false);
                     }
                 }
+                view.stage_hovered = false;
                 view.release_remote_input();
                 cx.notify();
             } else {
@@ -1034,6 +1075,10 @@ impl ZireaelApp {
             term_open: false,
             term_output: String::new(),
             active_forwards: Vec::new(),
+            auth_modal: None,
+            auth_modal_pw_input,
+            auth_modal_remember,
+            auth_modal_remember_checked: true,
             status: None,
             online_map: HashMap::new(),
             online_checking: false,
@@ -1078,8 +1123,9 @@ impl ZireaelApp {
             grab_caps: GrabCapabilities::default(),
             grab_requested: false,
             shortcuts_inhibited: false,
-            pointer_confine_wanted: false,
+            pointer_confine_wanted: true,
             pointer_confined: false,
+            stage_hovered: false,
             current_frame: None,
             frame_times: VecDeque::with_capacity(120),
             fps: 0.0,
@@ -1757,12 +1803,60 @@ impl ZireaelApp {
         cx.notify();
     }
 
+    pub(super) fn open_auth_modal(
+        &mut self,
+        profile: ConnectionProfile,
+        file_only: bool,
+        error_hint: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.auth_modal_pw_input
+            .update(cx, |inp, cx| inp.set_value("", cx));
+        self.auth_modal = Some(AuthModalState {
+            profile,
+            file_only,
+            error_hint,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn submit_auth_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.auth_modal.clone() else {
+            return;
+        };
+        let pw = self.auth_modal_pw_input.read(cx).value().trim().to_owned();
+        if pw.is_empty() {
+            if let Some(m) = self.auth_modal.as_mut() {
+                m.error_hint = Some("请输入访问密码".into());
+            }
+            cx.notify();
+            return;
+        }
+        let mut prof = state.profile;
+        prof.password = pw;
+        self.pending_save_profile = Some((prof.clone(), self.auth_modal_remember_checked));
+        self.auth_modal = None;
+        if state.file_only {
+            self.nav = NavPage::Files;
+            self.start_file_channel(ConnectTarget::Profile(prof), cx);
+        } else {
+            self.start_viewer(ConnectTarget::Profile(prof), window, cx);
+        }
+    }
+
     pub(super) fn start_viewer(
         &mut self,
         target: ConnectTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let ConnectTarget::Profile(ref prof) = target {
+            if prof.password.trim().is_empty() {
+                self.open_auth_modal(prof.clone(), false, None, cx);
+                return;
+            }
+        }
+        let enter_viewer_now = matches!(target, ConnectTarget::LocalLoopback);
         self.stop_viewer(window);
         if let Ok(mut guard) = self.mailbox.lock() {
             guard.latest_frame = None;
@@ -1774,7 +1868,16 @@ impl ZireaelApp {
         self.term_open = false;
         self.term_output.clear();
         self.active_forwards.clear();
-        self.screen = ScreenMode::Viewer;
+        self.screen = if enter_viewer_now {
+            ScreenMode::Viewer
+        } else {
+            ScreenMode::Shell
+        };
+        if !enter_viewer_now {
+            if let ConnectTarget::Profile(ref p) = target {
+                self.notify_info(format!("正在连接并验证「{}」...", p.name), cx);
+            }
+        }
         self.streams.clear();
         self.active_stream_index = 0;
         self.can_input = false;
@@ -1830,6 +1933,7 @@ impl ZireaelApp {
         }
         self.mod_state = ModifierState::default();
         self.grab_requested = false;
+        self.stage_hovered = false;
         self.sync_grab_hardware();
         self.viewer_disconnected = false;
         self.control_center_open = false;
@@ -1981,9 +2085,15 @@ impl ZireaelApp {
             && !self.input_muted;
         let confine_active =
             in_controllable_viewer && !self.control_center_open && self.pointer_confine_wanted;
+        let hide_local_cursor = matches!(self.screen, ScreenMode::Viewer)
+            && self.can_input
+            && !self.input_muted
+            && !self.control_center_open
+            && self.stage_hovered;
         if let Some(g) = &self.grabber {
             g.set_shortcuts_inhibit(in_controllable_viewer);
             g.set_pointer_confine(confine_active);
+            g.set_cursor_hidden(hide_local_cursor);
         }
     }
 
@@ -2056,6 +2166,13 @@ impl ZireaelApp {
                 self.pointer_confined = active;
                 log_trace("grab", &format!("pointer_confined={active}"));
                 cx.notify();
+            }
+            GrabEvent::ForwardedKey { keysym, down } => {
+                if self.input_active() {
+                    if let Some(session) = &self.session {
+                        session.send(EngineCommand::KeySym { keysym, down });
+                    }
+                }
             }
             GrabEvent::RightCtrlPressed {
                 released_active_grab,
@@ -2212,6 +2329,9 @@ impl ZireaelApp {
                     can_input,
                 } => {
                     self.record_connected_device(&peer_fp, cx);
+                    self.auth_modal = None;
+                    self.screen = ScreenMode::Viewer;
+                    self.focus_handle.focus(window, cx);
                     self.peer_fp_short = format!(
                         "{} · {}",
                         peer_fp.chars().take(8).collect::<String>(),
@@ -2292,7 +2412,6 @@ impl ZireaelApp {
                 | SessionNotice::FileTransferProgress { .. } => {}
                 SessionNotice::Disconnected(reason) => {
                     self.pending_save_profile = None;
-                    self.viewer_disconnected = true;
                     self.grab_requested = false;
                     self.sync_grab_hardware();
                     log_warn("session", &format!("会话断开: {reason}"));
@@ -2303,15 +2422,35 @@ impl ZireaelApp {
                     } else {
                         format!("连接已断开：{reason}")
                     };
-                    self.viewer_banner = friendly;
+                    if self.screen == ScreenMode::Shell {
+                        let is_auth_err = reason.contains("验证失败") || reason.contains("密码");
+                        if is_auth_err {
+                            if let Some(ConnectTarget::Profile(mut prof)) = self.last_target.clone()
+                            {
+                                prof.password.clear();
+                                self.open_auth_modal(prof, false, Some(reason.clone()), cx);
+                            } else {
+                                self.notify_error(friendly, cx);
+                            }
+                        } else {
+                            self.notify_error(friendly, cx);
+                        }
+                    } else {
+                        self.viewer_disconnected = true;
+                        self.viewer_banner = friendly;
+                    }
                 }
                 SessionNotice::Error(err) => {
                     self.pending_save_profile = None;
-                    self.viewer_disconnected = true;
                     self.grab_requested = false;
                     self.sync_grab_hardware();
                     log_error("session", &err);
-                    self.viewer_banner = err;
+                    if self.screen == ScreenMode::Shell {
+                        self.notify_error(err, cx);
+                    } else {
+                        self.viewer_disconnected = true;
+                        self.viewer_banner = err;
+                    }
                 }
             }
         }
@@ -2382,10 +2521,10 @@ impl ZireaelApp {
                 let _ = window.drop_image(old.image);
             }
             let now_ms = now_epoch_ms();
-            let e2e_ms = new_frame
-                .captured_at_ms
-                .map(|cap| now_ms.saturating_sub(cap))
-                .unwrap_or_else(|| now_ms.saturating_sub(new_frame.decoded_at_ms));
+            // Measure local decode+present latency (avoids bogus cross-machine NTP clock skew).
+            let e2e_ms = now_ms
+                .saturating_sub(new_frame.decoded_at_ms)
+                .saturating_add(u64::from(new_frame.decode_ms));
 
             let now_inst = Instant::now();
             self.frame_times.push_back(now_inst);
@@ -2505,17 +2644,108 @@ impl ZireaelApp {
         // does not propagate Config.fonts.ui_families to Button/Tag/Checkbox/Segmented/Sidebar.
         // PortalLayer must sit directly on the full-viewport root (NOT inside Shell::overlay,
         // which shrink-wraps overlays at top-right and collapses PortalLayer's bounds to 0x0).
+        let auth_modal_el = self.auth_modal.as_ref().map(|m| {
+            let theme = cx.global::<Config>().theme.clone();
+            let title = format!("输入「{}」的访问密码", m.profile.name);
+            let sub = format!("目标识别码：{}", format_device_id(&m.profile.peer_id));
+            let err_hint = m.error_hint.clone();
+            gpui::div()
+                .id("auth-modal-backdrop")
+                .absolute()
+                .inset_0()
+                .bg(gpui::rgba(0x00000088))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(gpui::MouseButton::Left, |_ev, _w, cx| cx.stop_propagation())
+                .child(
+                    widgets::bento_card(&theme)
+                        .w(px(400.0))
+                        .gap(px(14.0))
+                        .shadow_lg()
+                        .child(
+                            gpui::div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.0))
+                                .child(
+                                    gpui::div()
+                                        .text_base()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(theme.neutral.text_1)
+                                        .child(title),
+                                )
+                                .child(
+                                    gpui::div()
+                                        .text_xs()
+                                        .text_color(theme.neutral.text_3)
+                                        .child(sub),
+                                ),
+                        )
+                        .when_some(err_hint, |card, hint| {
+                            card.child(
+                                gpui::div()
+                                    .px(px(10.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(theme.danger.light_9)
+                                    .text_xs()
+                                    .text_color(theme.danger.base)
+                                    .child(hint),
+                            )
+                        })
+                        .child(self.auth_modal_pw_input.clone())
+                        .child(self.auth_modal_remember.clone())
+                        .child(
+                            gpui::div()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .gap(px(8.0))
+                                .child(widgets::zr_button(
+                                    "auth-modal-cancel",
+                                    &theme,
+                                    widgets::BtnKind::Secondary,
+                                    widgets::BtnSize::Compact,
+                                    None,
+                                    "取消",
+                                    cx.listener(|this, _ev, _w, cx| {
+                                        this.auth_modal = None;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(widgets::zr_button(
+                                    "auth-modal-submit",
+                                    &theme,
+                                    widgets::BtnKind::Primary,
+                                    widgets::BtnSize::Compact,
+                                    Some(IconName::ArrowRight),
+                                    "立即连接",
+                                    cx.listener(|this, _ev, window, cx| {
+                                        this.submit_auth_modal(window, cx);
+                                    }),
+                                )),
+                        ),
+                )
+        });
+
         gpui::div()
             .relative()
             .size_full()
             .when_some(self.ui_font.clone(), |el, font| el.font_family(font))
-            .on_key_down(cx.listener(|_this, ev: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" && this.auth_modal.is_some() {
+                    this.auth_modal = None;
+                    cx.notify();
+                    return;
+                }
                 if ev.keystroke.key == "f11" {
                     window.toggle_fullscreen();
                     cx.notify();
                 }
             }))
             .child(shell)
+            .when_some(auth_modal_el, |root, modal| root.child(modal))
             .child(PortalLayer)
     }
 

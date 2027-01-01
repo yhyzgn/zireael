@@ -59,6 +59,9 @@ extern "C" {
     fn CGEventTapEnable(tap: *mut c_void, enable: bool);
     fn CGEventGetIntegerValueField(event: *mut c_void, field: u32) -> i64;
     fn CGEventGetFlags(event: *mut c_void) -> u64;
+    fn CGMainDisplayID() -> u32;
+    fn CGDisplayHideCursor(display: u32) -> i32;
+    fn CGDisplayShowCursor(display: u32) -> i32;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -78,6 +81,7 @@ extern "C" {
 enum GrabCmd {
     SetShortcutsInhibit(bool),
     SetPointerConfine(bool),
+    SetCursorHidden(bool),
     Shutdown,
 }
 
@@ -189,6 +193,10 @@ impl WaylandInputGrabber {
     pub fn set_pointer_confine(&self, enable: bool) {
         let _ = self.cmd_tx.send(GrabCmd::SetPointerConfine(enable));
     }
+
+    pub fn set_cursor_hidden(&self, hidden: bool) {
+        let _ = self.cmd_tx.send(GrabCmd::SetCursorHidden(hidden));
+    }
 }
 
 impl Drop for WaylandInputGrabber {
@@ -271,6 +279,7 @@ where
     }));
 
     let mut shutdown = false;
+    let mut cursor_hidden = false;
     while !shutdown {
         unsafe {
             CFRunLoopRunInMode(kCFRunLoopCommonModes, 0.02, true);
@@ -284,6 +293,19 @@ where
                     }
                 }
                 GrabCmd::SetPointerConfine(_) => {}
+                GrabCmd::SetCursorHidden(hidden) => {
+                    if hidden && !cursor_hidden {
+                        unsafe {
+                            let _ = CGDisplayHideCursor(CGMainDisplayID());
+                        }
+                        cursor_hidden = true;
+                    } else if !hidden && cursor_hidden {
+                        unsafe {
+                            let _ = CGDisplayShowCursor(CGMainDisplayID());
+                        }
+                        cursor_hidden = false;
+                    }
+                }
                 GrabCmd::Shutdown => {
                     shutdown = true;
                     break;
@@ -291,6 +313,12 @@ where
             }
         }
         thread::sleep(Duration::from_millis(4));
+    }
+
+    if cursor_hidden {
+        unsafe {
+            let _ = CGDisplayShowCursor(CGMainDisplayID());
+        }
     }
 
     unsafe {

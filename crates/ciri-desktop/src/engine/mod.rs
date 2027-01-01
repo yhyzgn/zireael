@@ -54,7 +54,6 @@ pub struct PresentedFrame {
     pub coded_width: u32,
     pub coded_height: u32,
     pub wire_bytes: usize,
-    pub captured_at_ms: Option<u64>,
     pub decoded_at_ms: u64,
     pub decode_ms: u32,
 }
@@ -124,8 +123,6 @@ pub enum EngineCommand {
     PointerAxis { dx: f64, dy: f64 },
     KeySym { keysym: i32, down: bool },
     ReleaseAllInput,
-    PushClipboard(String),
-    PullClipboard,
     SyncClipboardNow,
     FlushPendingClipboardOffer,
     PullRemoteClipboardOffer(u64),
