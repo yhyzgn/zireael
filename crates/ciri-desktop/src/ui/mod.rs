@@ -210,8 +210,10 @@ pub struct ZireaelApp {
     pub(super) status: Option<HostStatusSnapshot>,
     pub(super) online_map: HashMap<String, bool>,
     pub(super) online_checking: bool,
+    online_bg_in_flight: bool,
     pub(super) lan_peers: Vec<crate::lan_discovery::DiscoveredLanPeer>,
     pub(super) lan_scanning: bool,
+    lan_bg_in_flight: bool,
     pub(super) diag_running: bool,
     pub(super) lan_host: Arc<Mutex<Option<LanHostHandle>>>,
     pub(super) lan_discoverable: Arc<AtomicBool>,
@@ -1083,8 +1085,10 @@ impl ZireaelApp {
             status: None,
             online_map: HashMap::new(),
             online_checking: false,
+            online_bg_in_flight: false,
             lan_peers: Vec::new(),
             lan_scanning: false,
+            lan_bg_in_flight: false,
             diag_running: false,
             lan_host,
             lan_discoverable,
@@ -1141,7 +1145,54 @@ impl ZireaelApp {
         };
         app.refresh_local_files();
         app.refresh_status(cx);
+        app.start_presence_auto_refresh(cx);
         app
+    }
+
+    fn start_presence_auto_refresh(&self, cx: &mut Context<Self>) {
+        let tokio = self.tokio.clone();
+        let (tx, rx) = async_channel::bounded::<u64>(1);
+        tokio.spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(5));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // Skip the immediate 0ms tick because startup already calls refresh_status().
+            interval.tick().await;
+            let mut tick_count: u64 = 0;
+            loop {
+                interval.tick().await;
+                if tx.is_closed() {
+                    break;
+                }
+                tick_count = tick_count.wrapping_add(1);
+                let _ = tx.try_send(tick_count);
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            while let Ok(tick_count) = rx.recv().await {
+                let alive = this
+                    .update(cx, |view, cx| {
+                        // Never add background network/UI chatter during an active remote session.
+                        if view.session.is_some() {
+                            return;
+                        }
+                        let on_devices_page = view.nav == NavPage::Devices;
+                        if on_devices_page || tick_count.is_multiple_of(3) {
+                            view.refresh_online_status_inner(true, cx);
+                        }
+                        if view.settings.lan_discovery_enabled
+                            && ((on_devices_page && tick_count.is_multiple_of(2))
+                                || (!on_devices_page && tick_count.is_multiple_of(6)))
+                        {
+                            view.refresh_lan_discovery_inner(true, cx);
+                        }
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     pub(super) fn set_theme_mode(
@@ -1484,6 +1535,17 @@ impl ZireaelApp {
             let paused = self.status.as_ref().is_some_and(|s| s.global_paused);
             return Some(self.is_host_running() && !paused);
         }
+        if let Some(true) = self.online_map.get(&normalized).copied() {
+            return Some(true);
+        }
+        if !normalized.is_empty()
+            && self
+                .lan_peers
+                .iter()
+                .any(|p| normalize_device_id(&p.device_id) == normalized)
+        {
+            return Some(true);
+        }
         self.online_map.get(&normalized).copied()
     }
 
@@ -1721,16 +1783,29 @@ impl ZireaelApp {
     }
 
     pub(super) fn refresh_lan_discovery(&mut self, cx: &mut Context<Self>) {
+        self.refresh_lan_discovery_inner(false, cx);
+    }
+
+    fn refresh_lan_discovery_inner(&mut self, silent: bool, cx: &mut Context<Self>) {
         if !self.settings.lan_discovery_enabled {
+            let changed = !self.lan_peers.is_empty() || self.lan_scanning;
             self.lan_peers.clear();
             self.lan_scanning = false;
+            self.lan_bg_in_flight = false;
+            if changed || !silent {
+                cx.notify();
+            }
+            return;
+        }
+        if self.lan_scanning || self.lan_bg_in_flight {
+            return;
+        }
+        if silent {
+            self.lan_bg_in_flight = true;
+        } else {
+            self.lan_scanning = true;
             cx.notify();
-            return;
         }
-        if self.lan_scanning {
-            return;
-        }
-        self.lan_scanning = true;
         let self_id = self.settings.device_id.clone();
         let tokio = self.tokio.clone();
         let (tx, rx) = async_channel::bounded(1);
@@ -1746,17 +1821,29 @@ impl ZireaelApp {
         cx.spawn(async move |this, cx| {
             if let Ok(peers) = rx.recv().await {
                 let _ = this.update(cx, |view, cx| {
-                    view.lan_scanning = false;
-                    view.lan_peers = peers;
-                    cx.notify();
+                    if silent {
+                        view.lan_bg_in_flight = false;
+                    } else {
+                        view.lan_scanning = false;
+                    }
+                    let changed = view.lan_peers != peers;
+                    if changed {
+                        view.lan_peers = peers;
+                    }
+                    if changed || !silent {
+                        cx.notify();
+                    }
                 });
             }
         })
         .detach();
-        cx.notify();
     }
 
     pub(super) fn refresh_online_status(&mut self, cx: &mut Context<Self>) {
+        self.refresh_online_status_inner(false, cx);
+    }
+
+    fn refresh_online_status_inner(&mut self, silent: bool, cx: &mut Context<Self>) {
         let devices = self
             .status
             .as_ref()
@@ -1764,7 +1851,15 @@ impl ZireaelApp {
         if devices.is_empty() || !self.settings.has_relay_server() {
             return;
         }
-        self.online_checking = true;
+        if self.online_checking || self.online_bg_in_flight {
+            return;
+        }
+        if silent {
+            self.online_bg_in_flight = true;
+        } else {
+            self.online_checking = true;
+            cx.notify();
+        }
         let settings = self.settings.clone();
         let tokio = self.tokio.clone();
         let (tx, rx) = async_channel::bounded(1);
@@ -1775,14 +1870,25 @@ impl ZireaelApp {
         cx.spawn(async move |this, cx| {
             if let Ok(map) = rx.recv().await {
                 let _ = this.update(cx, |view, cx| {
-                    view.online_checking = false;
-                    view.online_map = map;
-                    cx.notify();
+                    if silent {
+                        view.online_bg_in_flight = false;
+                    } else {
+                        view.online_checking = false;
+                    }
+                    // Empty map means the probe timed out or failed; avoid flashing all peers
+                    // offline on a single transient silent tick.
+                    let should_apply = !map.is_empty() || !silent;
+                    let changed = should_apply && view.online_map != map;
+                    if changed {
+                        view.online_map = map;
+                    }
+                    if changed || !silent {
+                        cx.notify();
+                    }
                 });
             }
         })
         .detach();
-        cx.notify();
     }
 
     pub(super) fn run_server_diag(&mut self, cx: &mut Context<Self>) {
