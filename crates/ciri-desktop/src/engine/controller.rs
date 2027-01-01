@@ -586,7 +586,18 @@ pub(super) async fn run_controller(
                             send_msg(&mut ch, &SessionMessage::AckFrame { epoch, seq }).await?;
                             let wire_bytes = annex_b.len();
                             let t_dec = Instant::now();
-                            if let Some(decoded) = h264_decoder.decode_bgra(&annex_b)? {
+                            let decoded = match h264_decoder.decode_bgra(&annex_b) {
+                                Ok(d) => d,
+                                Err(err) => {
+                                    crate::diagnostics::log_warn(
+                                        "video",
+                                        &format!("H.264 解码异常，自动请求关键帧恢复: {err}"),
+                                    );
+                                    let _ = send_msg(&mut ch, &SessionMessage::NeedFull).await;
+                                    continue;
+                                }
+                            };
+                            if let Some(decoded) = decoded {
                                 let image = bgra_to_render_image(
                                     decoded.width,
                                     decoded.height,
@@ -636,15 +647,25 @@ pub(super) async fn run_controller(
                             ExactPacket::End(_) => {}
                         }
                         let t_dec = Instant::now();
-                        let meta = exact_decoder.apply(pkt)?.map(|frame| {
-                            (
-                                frame.epoch,
-                                frame.seq,
-                                frame.width,
-                                frame.height,
-                                frame.display_id.clone(),
-                            )
-                        });
+                        let meta = match exact_decoder.apply(pkt) {
+                            Ok(opt) => opt.map(|frame| {
+                                (
+                                    frame.epoch,
+                                    frame.seq,
+                                    frame.width,
+                                    frame.height,
+                                    frame.display_id.clone(),
+                                )
+                            }),
+                            Err(err) => {
+                                crate::diagnostics::log_warn(
+                                    "video",
+                                    &format!("无损帧同步异常，自动请求全帧恢复: {err}"),
+                                );
+                                let _ = send_msg(&mut ch, &SessionMessage::NeedFull).await;
+                                continue;
+                            }
+                        };
                         if let Some((epoch, seq, width, height, display_id)) = meta {
                             if !exact_is_full
                                 && exact_wire_bytes == 0

@@ -1005,14 +1005,22 @@ impl ZireaelApp {
                 )
                 .size_full(),
             );
-        } else {
+        }
+
+        if !has_frame || disconnected {
             let mut center_col = div()
                 .flex()
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .size_full()
                 .gap(px(16.0))
+                .when(has_frame && disconnected, |el| {
+                    el.absolute()
+                        .inset_0()
+                        .occlude()
+                        .bg(gpui::rgba(0x000000aa))
+                })
+                .when(!has_frame, |el| el.size_full())
                 .when(!disconnected, |col| {
                     col.child(liora_components::spin_icon(
                         "viewer-connecting-spin",

@@ -1016,6 +1016,7 @@ async fn run_host_session_loop(
     let mut epoch: u64 = 1;
     let mut seq: u64 = 0;
     let mut in_flight_frames: u8 = 0;
+    let mut last_frame_sent_at = Instant::now();
     let mut force_send_last_good = false;
 
     let mut tick = tokio::time::interval(Duration::from_millis(16));
@@ -1400,7 +1401,15 @@ async fn run_host_session_loop(
                     }
                 }
                 if in_flight_frames >= MAX_IN_FLIGHT_FRAMES {
-                    continue;
+                    if last_frame_sent_at.elapsed() >= Duration::from_secs(2) {
+                        in_flight_frames = 0;
+                        exact_encoder.reset_baseline();
+                        #[cfg(feature = "h264")]
+                        h264_encoder.request_keyframe();
+                        epoch += 1;
+                    } else {
+                        continue;
+                    }
                 }
                 let desc = &descriptors[active_idx];
                 let mut settle_now = false;
@@ -1489,6 +1498,7 @@ async fn run_host_session_loop(
                     last_motion_at = Some(Instant::now());
                     last_motion_frame = Some(captured);
                     in_flight_frames = in_flight_frames.saturating_add(1);
+                    last_frame_sent_at = Instant::now();
                     continue;
                 }
                 #[cfg(not(feature = "h264"))]
@@ -1518,6 +1528,7 @@ async fn run_host_session_loop(
                 last_motion_at = None;
                 last_motion_frame = None;
                 in_flight_frames = in_flight_frames.saturating_add(1);
+                last_frame_sent_at = Instant::now();
             }
         }
     }
