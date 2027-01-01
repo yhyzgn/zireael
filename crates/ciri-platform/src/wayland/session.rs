@@ -27,6 +27,7 @@ const REMOTE_DESKTOP_IFACE: &str = "org.freedesktop.portal.RemoteDesktop";
 
 const DEVICE_TYPE_ALL: u32 = 7; // keyboard (1) | pointer (2) | touchscreen (4)
 const SOURCE_TYPE_MONITOR: u32 = 1;
+const CURSOR_MODE_HIDDEN: u32 = 1;
 const CURSOR_MODE_EMBEDDED: u32 = 2;
 
 #[derive(Debug, Error)]
@@ -410,6 +411,13 @@ pub async fn open_portal_session(
         src_opts.insert("types", Value::from(SOURCE_TYPE_MONITOR));
         src_opts.insert("multiple", Value::from(opts.allow_multiple));
         if probe
+            .screencast_available_cursor_modes
+            .is_some_and(|m| (m & CURSOR_MODE_HIDDEN) != 0)
+        {
+            // Keep remote cursor out of the video stream so controllers render a single
+            // zero-latency local hardware cursor with zero double-cursor ghosting.
+            src_opts.insert("cursor_mode", Value::from(CURSOR_MODE_HIDDEN));
+        } else if probe
             .screencast_available_cursor_modes
             .is_some_and(|m| (m & CURSOR_MODE_EMBEDDED) != 0)
         {

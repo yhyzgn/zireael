@@ -330,8 +330,41 @@ pub(super) async fn run_controller(
             ctrl_clip_tracker.record_remote(&initial);
         }
     }
-    let mut clip_tick = tokio::time::interval(Duration::from_millis(900));
-    clip_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let clip_poll_ms = if cfg!(target_os = "linux") { 1200 } else { 2500 };
+    let clip_trigger = Arc::new(tokio::sync::Notify::new());
+    let (clip_ev_tx, mut clip_ev_rx) = mpsc::unbounded_channel::<LocalClipEvent>();
+    let clip_bg_task = if !file_only {
+        let trig = Arc::clone(&clip_trigger);
+        Some(tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(clip_poll_ms));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = trig.notified() => {}
+                }
+                if let Ok(Ok(files)) =
+                    tokio::task::spawn_blocking(read_system_clipboard_files_blocking).await
+                {
+                    if !files.is_empty() {
+                        if clip_ev_tx.send(LocalClipEvent::Files(files)).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                if let Ok(Ok(text)) =
+                    tokio::task::spawn_blocking(read_system_clipboard_blocking).await
+                {
+                    if !text.is_empty() && clip_ev_tx.send(LocalClipEvent::Text(text)).is_err() {
+                        break;
+                    }
+                }
+            }
+        }))
+    } else {
+        None
+    };
 
     let (tunnel_out_tx, mut tunnel_out_rx) = mpsc::unbounded_channel::<SessionMessage>();
     let mut ctrl_tunnels = crate::port_forward::ControllerTunnelManager::new(tunnel_out_tx);
@@ -407,53 +440,7 @@ pub(super) async fn run_controller(
                         let _ = send_msg(&mut ch, &SessionMessage::ClipboardPullReq).await;
                     }
                     EngineCommand::SyncClipboardNow if !file_only => {
-                        if let Ok(Ok(files)) =
-                            tokio::task::spawn_blocking(read_system_clipboard_files_blocking).await
-                        {
-                            if !files.is_empty() && ctrl_file_tracker.observe_local(&files) {
-                                let batch_id = next_clip_batch_id;
-                                next_clip_batch_id = next_clip_batch_id.saturating_add(1);
-                                match plan_clipboard_batch(&files, batch_id) {
-                                    Ok(plan) if !plan.items.is_empty() => {
-                                        if plan.is_speculative {
-                                            pending_local_offer = None;
-                                            let _ = stream_clipboard_batch_to_peer(
-                                                &mut ch,
-                                                batch_id,
-                                                plan.items,
-                                                &mut next_transfer_id,
-                                                &file_cancel,
-                                                &mailbox,
-                                                &wake_tx,
-                                            )
-                                            .await;
-                                        } else {
-                                            let summary = plan.summary.clone();
-                                            pending_local_offer = Some((batch_id, plan));
-                                            push_notice(
-                                                &mailbox,
-                                                &wake_tx,
-                                                SessionNotice::FileTransferStatus {
-                                                    ok: true,
-                                                    message: format!(
-                                                        "已就绪大文件剪贴板: {summary}（在远端按 Ctrl+V 时按需高速传输）"
-                                                    ),
-                                                },
-                                            );
-                                        }
-                                    }
-                                    Ok(_) => {}
-                                    Err(err) => push_notice(
-                                        &mailbox,
-                                        &wake_tx,
-                                        SessionNotice::FileTransferStatus {
-                                            ok: false,
-                                            message: err.to_string(),
-                                        },
-                                    ),
-                                }
-                            }
-                        }
+                        clip_trigger.notify_one();
                     }
                     EngineCommand::FlushPendingClipboardOffer if !file_only => {
                         if let Some((batch_id, plan)) = pending_local_offer.take() {
@@ -1060,11 +1047,9 @@ pub(super) async fn run_controller(
                     .await;
                 }
             }
-            _ = clip_tick.tick(), if !file_only => {
-                if let Ok(Ok(files)) =
-                    tokio::task::spawn_blocking(read_system_clipboard_files_blocking).await
-                {
-                    if !files.is_empty() {
+            Some(clip_ev) = clip_ev_rx.recv(), if !file_only => {
+                match clip_ev {
+                    LocalClipEvent::Files(files) => {
                         if ctrl_file_tracker.observe_local(&files) {
                             let batch_id = next_clip_batch_id;
                             next_clip_batch_id = next_clip_batch_id.saturating_add(1);
@@ -1110,22 +1095,29 @@ pub(super) async fn run_controller(
                                 }
                             }
                         }
-                        continue;
                     }
-                }
-                if let Ok(Ok(text)) = tokio::task::spawn_blocking(read_system_clipboard_blocking).await {
-                    if ctrl_clip_tracker.observe_local(&text) {
-                        let _ = send_msg(&mut ch, &SessionMessage::ClipboardText { text }).await;
+                    LocalClipEvent::Text(text) => {
+                        if ctrl_clip_tracker.observe_local(&text) {
+                            let _ = send_msg(&mut ch, &SessionMessage::ClipboardText { text }).await;
+                        }
                     }
                 }
             }
         }
     }
 
+    if let Some(t) = clip_bg_task {
+        t.abort();
+    }
     if let Some(inc) = active_download {
         inc.cleanup();
     }
     Ok(())
+}
+
+enum LocalClipEvent {
+    Files(Vec<PathBuf>),
+    Text(String),
 }
 
 fn handle_controller_incoming_chunk(

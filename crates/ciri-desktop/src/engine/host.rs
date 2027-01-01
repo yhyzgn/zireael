@@ -1009,8 +1009,6 @@ async fn run_host_session_loop(
             host_clip_tracker.record_remote(&initial);
         }
     }
-    let mut last_clip_poll = Instant::now();
-
     send_msg(
         &mut ch,
         &SessionMessage::HostReady {
@@ -1050,12 +1048,121 @@ async fn run_host_session_loop(
     let mut host_term = crate::remote_terminal::HostTerminalManager::new(aux_tx.clone());
     let mut host_tunnels = crate::port_forward::HostTunnelManager::new(aux_tx);
 
+    enum HostClipEvent {
+        Files(Vec<std::path::PathBuf>),
+        Text(String),
+    }
+    let (host_clip_tx, mut host_clip_rx) = mpsc::unbounded_channel::<HostClipEvent>();
+    let _host_clip_guard = if can_clip_read || can_file_download {
+        let poll_ms = if cfg!(target_os = "linux") { 1200 } else { 2500 };
+        let handle = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(poll_ms));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                interval.tick().await;
+                let mut sent_files = false;
+                if can_file_download {
+                    if let Ok(Ok(files)) =
+                        tokio::task::spawn_blocking(read_system_clipboard_files_blocking).await
+                    {
+                        if !files.is_empty() {
+                            sent_files = true;
+                            if host_clip_tx.send(HostClipEvent::Files(files)).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !sent_files && can_clip_read {
+                    if let Ok(Ok(text)) =
+                        tokio::task::spawn_blocking(read_system_clipboard_blocking).await
+                    {
+                        if !text.is_empty() && host_clip_tx.send(HostClipEvent::Text(text)).is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        Some(AbortOnDrop(vec![handle]))
+    } else {
+        None
+    };
+
     loop {
         tokio::select! {
             biased;
             Some(out_msg) = aux_rx.recv() => {
                 if send_msg(&mut ch, &out_msg).await.is_err() {
                     break;
+                }
+            }
+            Some(clip_ev) = host_clip_rx.recv() => {
+                match clip_ev {
+                    HostClipEvent::Files(files) if can_file_download => {
+                        if host_file_tracker.observe_local(&files) {
+                            let batch_id = next_host_clip_batch_id;
+                            next_host_clip_batch_id = next_host_clip_batch_id.saturating_add(1);
+                            if let Ok(plan) = plan_clipboard_batch(&files, batch_id) {
+                                if !plan.items.is_empty() {
+                                    if plan.is_speculative {
+                                        pending_host_offer = None;
+                                        let mut rel_paths = Vec::with_capacity(plan.items.len());
+                                        let mut all_ok = true;
+                                        for (local_path, rel_path) in plan.items {
+                                            let tid = next_pull_id;
+                                            next_pull_id = next_pull_id.saturating_add(1);
+                                            if send_file_stream(
+                                                &mut ch,
+                                                tid,
+                                                &local_path,
+                                                rel_path.clone(),
+                                            )
+                                            .await
+                                            .is_err()
+                                            {
+                                                all_ok = false;
+                                                break;
+                                            }
+                                            rel_paths.push(rel_path);
+                                        }
+                                        if all_ok && !rel_paths.is_empty() {
+                                            let _ = send_msg(
+                                                &mut ch,
+                                                &SessionMessage::ClipboardFileBatchCommit {
+                                                    batch_id,
+                                                    rel_paths,
+                                                },
+                                            )
+                                            .await;
+                                        }
+                                    } else {
+                                        let file_count = plan.items.len() as u32;
+                                        let total_bytes = plan.total_bytes;
+                                        let summary = plan.summary.clone();
+                                        pending_host_offer = Some((batch_id, plan));
+                                        let _ = send_msg(
+                                            &mut ch,
+                                            &SessionMessage::ClipboardFileOffer {
+                                                offer_id: batch_id,
+                                                file_count,
+                                                total_bytes,
+                                                summary,
+                                            },
+                                        )
+                                        .await;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    HostClipEvent::Text(text) if can_clip_read => {
+                        if host_clip_tracker.observe_local(&text) {
+                            let _ = send_msg(&mut ch, &SessionMessage::ClipboardText { text }).await;
+                        }
+                    }
+                    _ => {}
                 }
             }
             msg_res = recv_msg(&mut ch, wait) => {
@@ -1305,89 +1412,6 @@ async fn run_host_session_loop(
                         )
                         .await;
                         break;
-                    }
-                }
-                if (can_clip_read || can_file_download)
-                    && last_clip_poll.elapsed() >= Duration::from_millis(1000)
-                {
-                    last_clip_poll = Instant::now();
-                    let mut synced_files = false;
-                    if can_file_download {
-                        if let Ok(Ok(files)) =
-                            tokio::task::spawn_blocking(read_system_clipboard_files_blocking).await
-                        {
-                            if !files.is_empty() {
-                                synced_files = true;
-                                if host_file_tracker.observe_local(&files) {
-                                    let batch_id = next_host_clip_batch_id;
-                                    next_host_clip_batch_id =
-                                        next_host_clip_batch_id.saturating_add(1);
-                                    if let Ok(plan) = plan_clipboard_batch(&files, batch_id) {
-                                        if plan.items.is_empty() {
-                                            // skip empty
-                                        } else if plan.is_speculative {
-                                            pending_host_offer = None;
-                                            let mut rel_paths =
-                                                Vec::with_capacity(plan.items.len());
-                                            let mut all_ok = true;
-                                            for (local_path, rel_path) in plan.items {
-                                                let tid = next_pull_id;
-                                                next_pull_id = next_pull_id.saturating_add(1);
-                                                if send_file_stream(
-                                                    &mut ch,
-                                                    tid,
-                                                    &local_path,
-                                                    rel_path.clone(),
-                                                )
-                                                .await
-                                                .is_err()
-                                                {
-                                                    all_ok = false;
-                                                    break;
-                                                }
-                                                rel_paths.push(rel_path);
-                                            }
-                                            if all_ok && !rel_paths.is_empty() {
-                                                let _ = send_msg(
-                                                    &mut ch,
-                                                    &SessionMessage::ClipboardFileBatchCommit {
-                                                        batch_id,
-                                                        rel_paths,
-                                                    },
-                                                )
-                                                .await;
-                                            }
-                                        } else {
-                                            let file_count = plan.items.len() as u32;
-                                            let total_bytes = plan.total_bytes;
-                                            let summary = plan.summary.clone();
-                                            pending_host_offer = Some((batch_id, plan));
-                                            let _ = send_msg(
-                                                &mut ch,
-                                                &SessionMessage::ClipboardFileOffer {
-                                                    offer_id: batch_id,
-                                                    file_count,
-                                                    total_bytes,
-                                                    summary,
-                                                },
-                                            )
-                                            .await;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if !synced_files && can_clip_read {
-                        if let Ok(Ok(text)) =
-                            tokio::task::spawn_blocking(read_system_clipboard_blocking).await
-                        {
-                            if host_clip_tracker.observe_local(&text) {
-                                let _ =
-                                    send_msg(&mut ch, &SessionMessage::ClipboardText { text })
-                                        .await;
-                            }
-                        }
                     }
                 }
                 if in_flight_frames >= MAX_IN_FLIGHT_FRAMES {

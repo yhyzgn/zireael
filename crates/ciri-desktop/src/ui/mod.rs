@@ -20,15 +20,7 @@ use gpui::{
 };
 use ciri_access::{format_device_id, generate_temp_password, normalize_device_id};
 use ciri_media::{FileEntryMeta, MediaMode, StreamDescriptor};
-#[cfg(target_os = "linux")]
 use ciri_wayland_grab::{GrabCapabilities, GrabEvent, WaylandInputGrabber};
-
-#[cfg(not(target_os = "linux"))]
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct GrabCapabilities {
-    pub shortcuts_inhibit_supported: bool,
-    pub pointer_constraints_supported: bool,
-}
 use liora_components::{
     Checkbox, Input, PortalLayer, Shell, StatusBar, StatusBarItem, Switch, render_image_preview,
     render_messages, toast_error, toast_info, toast_success, toast_warning,
@@ -248,8 +240,7 @@ pub struct ZireaelApp {
     pub(super) mod_state: ModifierState,
     pub(super) stage_toast: Option<(bool, String, Instant)>,
 
-    // Wayland exclusive keyboard/pointer grab (Right Ctrl releases to local)
-    #[cfg(target_os = "linux")]
+    // Native cross-platform exclusive keyboard/pointer grab (Right Ctrl releases to local)
     grabber: Option<WaylandInputGrabber>,
     pub(super) grab_caps: GrabCapabilities,
     pub(super) grab_requested: bool,
@@ -881,7 +872,6 @@ impl ZireaelApp {
         );
 
         let (wake_tx, wake_rx) = async_channel::bounded::<()>(1);
-        #[cfg(target_os = "linux")]
         let (grabber, grab_rx) = {
             let (grab_tx, grab_rx) = async_channel::bounded::<GrabEvent>(16);
             let grabber = match WaylandInputGrabber::attach(window, move |ev| {
@@ -889,7 +879,7 @@ impl ZireaelApp {
             }) {
                 Ok(g) => Some(g),
                 Err(err) => {
-                    log_warn("grab", &format!("Wayland grab attach failed: {err}"));
+                    log_warn("grab", &format!("Input grab attach failed: {err}"));
                     None
                 }
             };
@@ -907,7 +897,6 @@ impl ZireaelApp {
         })
         .detach();
 
-        #[cfg(target_os = "linux")]
         cx.spawn(async move |this, cx| {
             while let Ok(ev) = grab_rx.recv().await {
                 if this
@@ -969,7 +958,6 @@ impl ZireaelApp {
                     view.grab_requested = false;
                     view.sync_grab_hardware();
                 } else {
-                    #[cfg(target_os = "linux")]
                     if let Some(g) = &view.grabber {
                         g.set_pointer_confine(false);
                     }
@@ -1086,7 +1074,6 @@ impl ZireaelApp {
             pan_y_frac: 0.5,
             mod_state: ModifierState::default(),
             stage_toast: None,
-            #[cfg(target_os = "linux")]
             grabber,
             grab_caps: GrabCapabilities::default(),
             grab_requested: false,
@@ -1988,18 +1975,15 @@ impl ZireaelApp {
     }
 
     pub(super) fn sync_grab_hardware(&self) {
-        #[cfg(target_os = "linux")]
-        {
-            let in_controllable_viewer = matches!(self.screen, ScreenMode::Viewer)
-                && self.can_input
-                && self.grab_requested
-                && !self.input_muted;
-            let confine_active =
-                in_controllable_viewer && !self.control_center_open && self.pointer_confine_wanted;
-            if let Some(g) = &self.grabber {
-                g.set_shortcuts_inhibit(in_controllable_viewer);
-                g.set_pointer_confine(confine_active);
-            }
+        let in_controllable_viewer = matches!(self.screen, ScreenMode::Viewer)
+            && self.can_input
+            && self.grab_requested
+            && !self.input_muted;
+        let confine_active =
+            in_controllable_viewer && !self.control_center_open && self.pointer_confine_wanted;
+        if let Some(g) = &self.grabber {
+            g.set_shortcuts_inhibit(in_controllable_viewer);
+            g.set_pointer_confine(confine_active);
         }
     }
 
@@ -2043,11 +2027,10 @@ impl ZireaelApp {
         cx.notify();
     }
 
-    #[cfg(target_os = "linux")]
     fn handle_grab_event(&mut self, ev: GrabEvent, cx: &mut Context<Self>) {
         match ev {
             GrabEvent::Ready(caps) => {
-                log_trace("grab", &format!("Wayland grab caps: {caps:?}"));
+                log_trace("grab", &format!("Native input grab caps: {caps:?}"));
                 self.grab_caps = caps;
                 cx.notify();
             }

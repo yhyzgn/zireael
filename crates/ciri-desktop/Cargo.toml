@@ -22,6 +22,7 @@ ciri-access = { path = "../ciri-access" }
 ciri-media = { path = "../ciri-media", default-features = false }
 ciri-platform = { path = "../ciri-platform" }
 ciri-transport = { path = "../ciri-transport" }
+ciri-wayland-grab = { path = "../ciri-wayland-grab" }
 ed25519-dalek.workspace = true
 gpui = { version = "0.2.2", default-features = false }
 gpui_platform = { git = "https://github.com/yhyzgn/liora", rev = "743b465820bdfbea7a8105c98ef3dce9d12f01b6", default-features = false }
@@ -47,7 +48,6 @@ uuid.workspace = true
 zstd.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ciri-wayland-grab = { path = "../ciri-wayland-grab" }
 gpui = { version = "0.2.2", default-features = false, features = ["wayland", "x11", "font-kit"] }
 gpui_platform = { git = "https://github.com/yhyzgn/liora", rev = "743b465820bdfbea7a8105c98ef3dce9d12f01b6", default-features = false, features = ["wayland", "x11", "font-kit"] }
 
