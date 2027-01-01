@@ -10,7 +10,8 @@ use crate::os_icon::{OsKind, os_icon_render_image};
 use crate::storage::{ConnectionProfile, remove_saved_device, toggle_device_favorite};
 
 use super::widgets::{
-    BtnKind, BtnSize, bento_card, zr_button, meta_pill, page_header, segmented_bar, status_pill,
+    BtnKind, BtnSize, bento_card, meta_pill, page_header, segmented_bar, status_pill, zr_button,
+    zr_button_loading,
 };
 use super::{DeviceFilter, NavPage, SettingsTab, ZireaelApp};
 
@@ -75,19 +76,21 @@ impl ZireaelApp {
         );
 
         let is_lan_tab = self.device_filter == DeviceFilter::Lan;
-        let refresh_btn = zr_button(
+        let refresh_loading = self.online_checking || self.lan_scanning;
+        let refresh_btn = zr_button_loading(
             "dev-refresh-online",
             &theme,
             BtnKind::Secondary,
             BtnSize::Compact,
             Some(IconName::RefreshCw),
-            if self.online_checking || self.lan_scanning {
-                "扫描中..."
+            if refresh_loading {
+                if is_lan_tab { "扫描中..." } else { "刷新中..." }
             } else if is_lan_tab {
                 "扫描局域网"
             } else {
                 "刷新状态"
             },
+            refresh_loading,
             cx.listener(move |this, _ev, _w, cx| {
                 if this.device_filter == DeviceFilter::Lan {
                     if !this.settings.lan_discovery_enabled {
@@ -195,13 +198,18 @@ impl ZireaelApp {
                         } else {
                             "暂未发现同网段其他在线飞燕设备（目标机需开启被控并允许被发现）"
                         }))
-                        .child(zr_button(
+                        .child(zr_button_loading(
                             "dev-lan-rescan",
                             &theme,
                             BtnKind::Secondary,
                             BtnSize::Regular,
                             Some(IconName::RefreshCw),
-                            "重新扫描局域网",
+                            if self.lan_scanning {
+                                "扫描中..."
+                            } else {
+                                "重新扫描局域网"
+                            },
+                            self.lan_scanning,
                             cx.listener(|this, _ev, _w, cx| {
                                 this.refresh_lan_discovery(cx);
                             }),

@@ -12,8 +12,8 @@ use crate::engine::ConnectTarget;
 use crate::storage::{clear_portal_token, revoke_all_grants, revoke_single_grant, set_global_pause};
 
 use super::widgets::{
-    BtnKind, BtnSize, bento_card, inset_panel, zr_button, meta_pill, page_header,
-    segmented_bar, setting_row,
+    BtnKind, BtnSize, bento_card, inset_panel, zr_button, zr_button_loading, meta_pill,
+    page_header, segmented_bar, setting_row,
 };
 use super::{ZireaelApp, NavPage, QualityPreset, SettingsTab};
 
@@ -244,7 +244,7 @@ impl ZireaelApp {
                             this.save_network_settings(cx);
                         }),
                     ))
-                    .child(zr_button(
+                    .child(zr_button_loading(
                         "net-test",
                         &theme,
                         BtnKind::Secondary,
@@ -255,6 +255,7 @@ impl ZireaelApp {
                         } else {
                             "测试连通性"
                         },
+                        self.diag_running,
                         cx.listener(|this, _ev, _w, cx| {
                             this.run_server_diag(cx);
                         }),

@@ -2974,11 +2974,13 @@ impl ZireaelApp {
         } else {
             "未配置服务器".to_owned()
         };
-        let net_item = sb_action_item(
+        let net_loading = self.online_checking || self.lan_scanning;
+        let net_item = sb_action_item_loading(
             "sb-net",
             &theme,
             Some(IconName::Globe),
             net_label,
+            net_loading,
             cx.listener(|this, _ev, _w, cx| {
                 this.refresh_online_status(cx);
                 this.refresh_lan_discovery(cx);
@@ -3083,6 +3085,17 @@ fn sb_action_item(
     label: impl Into<SharedString>,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> StatusBarItem {
+    sb_action_item_loading(id, theme, icon, label, false, on_click)
+}
+
+fn sb_action_item_loading(
+    id: &'static str,
+    theme: &liora_theme::Theme,
+    icon: Option<IconName>,
+    label: impl Into<SharedString>,
+    loading: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> StatusBarItem {
     let hover_bg = theme.neutral.hover;
     let fg = theme.neutral.text_2;
     StatusBarItem::custom(
@@ -3097,8 +3110,18 @@ fn sb_action_item(
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
             .on_click(on_click)
-            .when_some(icon, |row, ic| {
-                row.child(liora_icons::Icon::new(ic).size_units(12.0).color(fg))
+            .when(loading, |row| {
+                row.child(
+                    liora_components::Spinner::new()
+                        .small()
+                        .icon(IconName::RefreshCw)
+                        .color(fg),
+                )
+            })
+            .when(!loading, |row| {
+                row.when_some(icon, |row, ic| {
+                    row.child(liora_icons::Icon::new(ic).size_units(12.0).color(fg))
+                })
             })
             .child(
                 gpui::div()

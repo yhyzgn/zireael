@@ -1013,6 +1013,13 @@ impl ZireaelApp {
                 .justify_center()
                 .size_full()
                 .gap(px(16.0))
+                .when(!disconnected, |col| {
+                    col.child(
+                        liora_components::Spinner::new()
+                            .size(px(28.0))
+                            .color(gpui::white()),
+                    )
+                })
                 .child(
                     div()
                         .text_sm()

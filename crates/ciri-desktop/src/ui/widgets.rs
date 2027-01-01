@@ -2,6 +2,7 @@ use gpui::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, IntoElement, Rgba, SharedString,
     Window, div, prelude::*, px,
 };
+use liora_components::Spinner;
 use liora_core::{Config, ThemeMode, apply_theme_mode};
 use liora_icons::Icon;
 use liora_icons_lucide::IconName;
@@ -254,6 +255,20 @@ pub fn zr_button(
     label: impl Into<SharedString>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    zr_button_loading(id, theme, kind, size, icon, label, false, on_click)
+}
+
+/// Precision-aligned Zireael button with native Liora `Spinner` animation when `loading` is true.
+pub fn zr_button_loading(
+    id: impl Into<ElementId>,
+    theme: &Theme,
+    kind: BtnKind,
+    size: BtnSize,
+    icon: Option<IconName>,
+    label: impl Into<SharedString>,
+    loading: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
     let (bg, hover_bg, fg, border_color) = btn_palette(theme, kind);
 
     let (height_px, px_pad, icon_sz, font_sz, radius_px) = match size {
@@ -274,11 +289,26 @@ pub fn zr_button(
         .bg(bg)
         .border_1()
         .border_color(border_color)
-        .hover(move |s| s.bg(hover_bg))
-        .cursor_pointer()
+        .when(loading, |el| el.opacity(0.85).cursor_default())
+        .when(!loading, |el| {
+            el.hover(move |s| s.bg(hover_bg)).cursor_pointer()
+        })
         .on_click(on_click)
-        .when_some(icon, |row, ic| {
-            row.child(Icon::new(ic).size_units(icon_sz).color(fg))
+        .when(loading, |row| {
+            let spinner = if icon == Some(IconName::RefreshCw) {
+                Spinner::new()
+                    .size(px(icon_sz))
+                    .color(fg)
+                    .icon(IconName::RefreshCw)
+            } else {
+                Spinner::new().size(px(icon_sz)).color(fg)
+            };
+            row.child(spinner)
+        })
+        .when(!loading, |row| {
+            row.when_some(icon, |row, ic| {
+                row.child(Icon::new(ic).size_units(icon_sz).color(fg))
+            })
         })
         .child(
             div()
