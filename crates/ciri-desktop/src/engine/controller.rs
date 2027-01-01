@@ -337,26 +337,11 @@ pub(super) async fn run_controller(
     let mut ctrl_tunnels = crate::port_forward::ControllerTunnelManager::new(tunnel_out_tx);
 
     loop {
-        if can_input {
-            if let Some(pointer) = pointer_mailbox.take() {
-                let _ = send_msg(
-                    &mut ch,
-                    &SessionMessage::PointerAbs {
-                        stream_node_id: pointer.node_id,
-                        x: pointer.x,
-                        y: pointer.y,
-                    },
-                )
-                .await;
-                continue;
-            }
-        }
         tokio::select! {
             biased;
             Some(tmsg) = tunnel_out_rx.recv() => {
                 let _ = send_msg(&mut ch, &tmsg).await;
             }
-            _ = pointer_mailbox.notified(), if can_input => {}
             maybe_cmd = cmd_rx.recv() => {
                 let Some(cmd) = maybe_cmd else {
                     break;
@@ -378,15 +363,40 @@ pub(super) async fn run_controller(
                         send_msg(&mut ch, &SessionMessage::NeedFull).await?;
                     }
                     EngineCommand::PointerButton { button, down } if can_input => {
+                        // Flush latest coalesced pointer position immediately before click/release
+                        // so fast drags and clicks always land at exact coordinates.
+                        if let Some(pointer) = pointer_mailbox.take() {
+                            let _ = send_msg(
+                                &mut ch,
+                                &SessionMessage::PointerAbs {
+                                    stream_node_id: pointer.node_id,
+                                    x: pointer.x,
+                                    y: pointer.y,
+                                },
+                            )
+                            .await;
+                        }
                         let _ = send_msg(&mut ch, &SessionMessage::PointerButton { button, down }).await;
                     }
                     EngineCommand::PointerAxis { dx, dy } if can_input => {
+                        if let Some(pointer) = pointer_mailbox.take() {
+                            let _ = send_msg(
+                                &mut ch,
+                                &SessionMessage::PointerAbs {
+                                    stream_node_id: pointer.node_id,
+                                    x: pointer.x,
+                                    y: pointer.y,
+                                },
+                            )
+                            .await;
+                        }
                         let _ = send_msg(&mut ch, &SessionMessage::PointerAxis { dx, dy }).await;
                     }
                     EngineCommand::KeySym { keysym, down } if can_input => {
                         let _ = send_msg(&mut ch, &SessionMessage::KeySym { keysym, down }).await;
                     }
                     EngineCommand::ReleaseAllInput if can_input => {
+                        pointer_mailbox.clear();
                         let _ = send_msg(&mut ch, &SessionMessage::ReleaseAllInput).await;
                     }
                     EngineCommand::PushClipboard(text) => {
@@ -1035,6 +1045,19 @@ pub(super) async fn run_controller(
                         bail!("会话已被被控端撤销: {reason}");
                     }
                     _ => {}
+                }
+            }
+            _ = pointer_mailbox.notified(), if can_input => {
+                if let Some(pointer) = pointer_mailbox.take() {
+                    let _ = send_msg(
+                        &mut ch,
+                        &SessionMessage::PointerAbs {
+                            stream_node_id: pointer.node_id,
+                            x: pointer.x,
+                            y: pointer.y,
+                        },
+                    )
+                    .await;
                 }
             }
             _ = clip_tick.tick(), if !file_only => {

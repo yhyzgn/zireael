@@ -24,23 +24,10 @@ use ciri_media::{FileEntryMeta, MediaMode, StreamDescriptor};
 use ciri_wayland_grab::{GrabCapabilities, GrabEvent, WaylandInputGrabber};
 
 #[cfg(not(target_os = "linux"))]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(super) struct GrabCapabilities {
-    // Windows delivers the focused viewer's keyboard and pointer stream through GPUI.
-    // These capabilities describe that native focused-window path; losing activation
-    // always releases remote input in the activation observer below.
     pub shortcuts_inhibit_supported: bool,
     pub pointer_constraints_supported: bool,
-}
-
-#[cfg(not(target_os = "linux"))]
-impl Default for GrabCapabilities {
-    fn default() -> Self {
-        Self {
-            shortcuts_inhibit_supported: true,
-            pointer_constraints_supported: true,
-        }
-    }
 }
 use liora_components::{
     Checkbox, Input, PortalLayer, Shell, StatusBar, StatusBarItem, Switch, render_image_preview,
@@ -266,7 +253,6 @@ pub struct ZireaelApp {
     grabber: Option<WaylandInputGrabber>,
     pub(super) grab_caps: GrabCapabilities,
     pub(super) grab_requested: bool,
-    pub(super) right_ctrl_release_pending: bool,
     pub(super) shortcuts_inhibited: bool,
     pub(super) pointer_confine_wanted: bool,
     pub(super) pointer_confined: bool,
@@ -979,15 +965,14 @@ impl ZireaelApp {
 
         cx.observe_window_activation(window, |view, window, cx| {
             if !window.is_window_active() {
-                // Losing the native window focus is an explicit local release.  Do not keep
-                // advertising a grab on Windows, where GPUI focus is not a system input grab.
-                view.grab_requested = false;
-                view.shortcuts_inhibited = false;
-                view.pointer_confine_wanted = false;
-                view.sync_grab_hardware();
-                #[cfg(target_os = "linux")]
-                if let Some(g) = &view.grabber {
-                    g.set_pointer_confine(false);
+                if view.shortcuts_inhibited || view.pointer_confined {
+                    view.grab_requested = false;
+                    view.sync_grab_hardware();
+                } else {
+                    #[cfg(target_os = "linux")]
+                    if let Some(g) = &view.grabber {
+                        g.set_pointer_confine(false);
+                    }
                 }
                 view.release_remote_input();
                 cx.notify();
@@ -1105,7 +1090,6 @@ impl ZireaelApp {
             grabber,
             grab_caps: GrabCapabilities::default(),
             grab_requested: false,
-            right_ctrl_release_pending: false,
             shortcuts_inhibited: false,
             pointer_confine_wanted: false,
             pointer_confined: false,
@@ -1809,7 +1793,6 @@ impl ZireaelApp {
         self.can_input = false;
         self.input_muted = false;
         self.grab_requested = false;
-        self.pointer_confine_wanted = false;
         self.sync_grab_hardware();
         self.pan_x_frac = 0.5;
         self.pan_y_frac = 0.5;
@@ -1860,7 +1843,6 @@ impl ZireaelApp {
         }
         self.mod_state = ModifierState::default();
         self.grab_requested = false;
-        self.pointer_confine_wanted = false;
         self.sync_grab_hardware();
         self.viewer_disconnected = false;
         self.control_center_open = false;
@@ -2035,15 +2017,6 @@ impl ZireaelApp {
         self.control_center_open = false;
         self.input_muted = false;
         self.grab_requested = true;
-        self.right_ctrl_release_pending = false;
-        #[cfg(not(target_os = "linux"))]
-        {
-            self.shortcuts_inhibited = true;
-        }
-        #[cfg(target_os = "linux")]
-        {
-            self.pointer_confine_wanted = true;
-        }
         self.sync_grab_hardware();
         log_trace("grab", "用户请求开启键鼠独占");
         if self.shortcuts_inhibited {
@@ -2055,11 +2028,6 @@ impl ZireaelApp {
 
     pub(super) fn release_grab_to_local(&mut self, message: &str, cx: &mut Context<Self>) {
         self.grab_requested = false;
-        #[cfg(not(target_os = "linux"))]
-        {
-            self.shortcuts_inhibited = false;
-        }
-        self.pointer_confine_wanted = false;
         self.sync_grab_hardware();
         self.release_remote_input();
         log_trace("grab", message);
@@ -2069,8 +2037,6 @@ impl ZireaelApp {
     pub(super) fn set_control_center_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.control_center_open = open;
         if open {
-            self.grab_requested = false;
-            self.pointer_confine_wanted = false;
             self.release_remote_input();
         }
         self.sync_grab_hardware();

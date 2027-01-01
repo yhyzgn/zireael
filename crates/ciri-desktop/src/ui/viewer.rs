@@ -66,18 +66,6 @@ impl ZireaelApp {
                     this.set_control_center_open(false, cx);
                     return;
                 }
-                let right_control = matches!(
-                    ev.keystroke.key.to_ascii_lowercase().as_str(),
-                    "rcontrol" | "rightcontrol" | "right_control" | "right ctrl"
-                );
-                if right_control && this.grab_requested {
-                    this.right_ctrl_release_pending = true;
-                    this.release_grab_to_local(
-                        "已释放键鼠到本机（再次单按右 Ctrl 可重新独占）",
-                        cx,
-                    );
-                    return;
-                }
                 if !this.input_active() {
                     return;
                 }
@@ -101,14 +89,6 @@ impl ZireaelApp {
                 }
             }))
             .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _window, _cx| {
-                let right_control = matches!(
-                    ev.keystroke.key.to_ascii_lowercase().as_str(),
-                    "rcontrol" | "rightcontrol" | "right_control" | "right ctrl"
-                );
-                if right_control && this.right_ctrl_release_pending {
-                    this.right_ctrl_release_pending = false;
-                    return;
-                }
                 if !this.input_active() {
                     return;
                 }
