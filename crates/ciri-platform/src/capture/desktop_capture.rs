@@ -207,7 +207,6 @@ fn run_capture_loop(
     let mut seq: u64 = 0;
     let mut last_idx: usize = usize::MAX;
     let mut prev_rgba_sig: Option<(u32, u32, u64)> = None;
-    let mut prev_rgba_buf: Vec<u8> = Vec::new();
     let mut prev_cursor: Option<(usize, i32, i32)> = None;
     let mut idle_ticks: u32 = 0;
     let mut buf_pool: Vec<Arc<Vec<u8>>> = Vec::with_capacity(4);
@@ -219,7 +218,6 @@ fn run_capture_loop(
         if idx != last_idx {
             last_idx = idx;
             prev_rgba_sig = None;
-            prev_rgba_buf.clear();
             prev_cursor = None;
             idle_ticks = 0;
         }
@@ -234,9 +232,7 @@ fn run_capture_loop(
                 let height = rgba_img.height();
                 let raw = rgba_img.as_raw();
                 let fast_sig = (width, height, fast_sampled_hash(raw));
-                let unchanged = !cursor_moved
-                    && prev_rgba_sig == Some(fast_sig)
-                    && prev_rgba_buf.as_slice() == raw;
+                let unchanged = !cursor_moved && prev_rgba_sig == Some(fast_sig);
 
                 if unchanged {
                     idle_ticks = idle_ticks.saturating_add(1);
@@ -244,8 +240,6 @@ fn run_capture_loop(
                     idle_ticks = 0;
                     prev_rgba_sig = Some(fast_sig);
                     prev_cursor = cur_cursor;
-                    prev_rgba_buf.clear();
-                    prev_rgba_buf.extend_from_slice(raw);
 
                     let stride = width.saturating_mul(4);
                     let mut recycled = buf_pool
@@ -300,10 +294,12 @@ fn run_capture_loop(
                     }
                 }
             }
-            Err(err) => {
+            Err(_err) => {
                 consecutive_errors = consecutive_errors.saturating_add(1);
-                if consecutive_errors >= 30 {
-                    // Re-enumerate monitors in case of display hot-plug or UAC desktop switch.
+                if consecutive_errors >= 15 {
+                    // Re-enumerate monitors in case of display hot-plug, resolution change,
+                    // lock screen, or Windows UAC desktop switch; keep retrying instead of
+                    // dropping the remote session.
                     if let Ok(refreshed) = Monitor::all() {
                         let valid: Vec<Monitor> = refreshed
                             .into_iter()
@@ -312,12 +308,10 @@ fn run_capture_loop(
                         if !valid.is_empty() {
                             monitors = valid;
                             consecutive_errors = 0;
-                            continue;
                         }
                     }
-                    return Err(CaptureError::Desktop(format!(
-                        "capture_image failed repeatedly: {err}"
-                    )));
+                    std::thread::sleep(Duration::from_millis(200));
+                    continue;
                 }
                 std::thread::sleep(Duration::from_millis(50));
                 continue;

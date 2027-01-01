@@ -43,6 +43,38 @@ fn bgra_to_render_image(width: u32, height: u32, bgra: Vec<u8>) -> Result<Arc<Re
     Ok(Arc::new(RenderImage::new(frames)))
 }
 
+/// Updates only the dirty tile rectangles in an existing BGRA buffer, avoiding full-frame
+/// RGB24 -> BGRA conversion on sparse 4K lossless updates.
+fn update_bgra_dirty_rects(
+    rgb24: &[u8],
+    width: u32,
+    height: u32,
+    rects: &[ciri_media::TileRect],
+    bgra: &mut [u8],
+) {
+    let w = width as usize;
+    let h = height as usize;
+    for r in rects {
+        let x0 = (r.x as usize).min(w);
+        let y0 = (r.y as usize).min(h);
+        let x1 = (x0 + r.width as usize).min(w);
+        let y1 = (y0 + r.height as usize).min(h);
+        for y in y0..y1 {
+            let row_rgb = (y * w + x0) * 3;
+            let row_bgra = (y * w + x0) * 4;
+            let count = x1 - x0;
+            for i in 0..count {
+                let s = row_rgb + i * 3;
+                let d = row_bgra + i * 4;
+                bgra[d] = rgb24[s + 2];
+                bgra[d + 1] = rgb24[s + 1];
+                bgra[d + 2] = rgb24[s];
+                bgra[d + 3] = 255;
+            }
+        }
+    }
+}
+
 fn rgb24_to_bgra_parallel(rgb24: &[u8], width: u32, height: u32) -> Vec<u8> {
     let w = width as usize;
     let h = height as usize;
@@ -306,6 +338,8 @@ pub(super) async fn run_controller(
     let mut current_stream_idx = active_stream_index;
     let mut exact_wire_bytes = 0usize;
     let mut exact_is_full = false;
+    let mut exact_bgra_cache: Vec<u8> = Vec::new();
+    let mut exact_bgra_dims: (u32, u32) = (0, 0);
     let mut next_transfer_id = 1u64;
     let mut pending_download_dest: Option<PathBuf> = None;
     let mut active_download: Option<IncomingFileTransfer> = None;
@@ -554,10 +588,18 @@ pub(super) async fn run_controller(
                     .await;
                 }
             }
-            msg_res = recv_msg(&mut ch, wait) => {
+            msg_res = recv_msg(&mut ch, Duration::from_secs(10)) => {
                 let msg = match msg_res {
                     Ok(m) => m,
                     Err(err) if matches!(err.downcast_ref::<SecureError>(), Some(SecureError::Timeout)) => {
+                        // Send a zero-side-effect encrypted keepalive so NAT/routers/NIC power-saving
+                        // never reap idle remote sessions.
+                        if send_msg(&mut ch, &SessionMessage::AckFrame { epoch: 0, seq: 0 })
+                            .await
+                            .is_err()
+                        {
+                            return Err(anyhow::anyhow!("连接保活发送失败，对端可能已断开"));
+                        }
                         continue;
                     }
                     Err(err) => return Err(err),
@@ -679,7 +721,26 @@ pub(super) async fn run_controller(
                             }
                             if let Some(front) = exact_decoder.front() {
                                 send_msg(&mut ch, &SessionMessage::AckFrame { epoch, seq }).await?;
-                                let bgra = rgb24_to_bgra_parallel(&front.rgb24, width, height);
+                                let dirty = exact_decoder.last_dirty_rects();
+                                let bgra = if !exact_is_full
+                                    && exact_bgra_dims == (width, height)
+                                    && !exact_bgra_cache.is_empty()
+                                    && !dirty.is_empty()
+                                {
+                                    update_bgra_dirty_rects(
+                                        &front.rgb24,
+                                        width,
+                                        height,
+                                        dirty,
+                                        &mut exact_bgra_cache,
+                                    );
+                                    exact_bgra_cache.clone()
+                                } else {
+                                    let full = rgb24_to_bgra_parallel(&front.rgb24, width, height);
+                                    exact_bgra_cache = full.clone();
+                                    exact_bgra_dims = (width, height);
+                                    full
+                                };
                                 let image = bgra_to_render_image(width, height, bgra)?;
                                 let decode_ms = t_dec.elapsed().as_millis() as u32;
                                 push_frame(

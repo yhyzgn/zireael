@@ -13,7 +13,6 @@ use ciri_access::{
 use ciri_media::H264Encoder;
 use ciri_media::{
     ExactFrame, ExactTileEncoder, HostActionKind, MediaMode, SessionMessage, StreamDescriptor,
-    MOTION_DIRTY_TILE_THRESHOLD,
 };
 use ciri_transport::{
     ed25519_fingerprint, ed25519_fingerprint_hex, handshake_responder, HbbsClient, RelayConfig,
@@ -1150,6 +1149,9 @@ async fn run_host_session_loop(
             msg_res = recv_msg(&mut ch, wait) => {
                 match msg_res {
                     Ok(SessionMessage::AckFrame { epoch: ack_ep, seq: ack_seq }) => {
+                        if ack_ep == 0 && ack_seq == 0 {
+                            continue;
+                        }
                         exact_encoder.ack_seq(ack_ep, ack_seq);
                         in_flight_frames = in_flight_frames.saturating_sub(1);
                         frame_notify.notify_one();
@@ -1427,7 +1429,7 @@ async fn run_host_session_loop(
                     && (force_settle
                         || (media_mode == MediaMode::Auto
                             && last_motion_at
-                                .is_some_and(|t| t.elapsed() >= Duration::from_millis(1200))))
+                                .is_some_and(|t| t.elapsed() >= Duration::from_millis(1500))))
                 {
                     let Some(f) = last_motion_frame.take() else {
                         last_was_motion = false;
@@ -1442,28 +1444,7 @@ async fn run_host_session_loop(
                 };
 
                 #[cfg(feature = "h264")]
-                let send_h264 = if settle_now || media_mode == MediaMode::Exact {
-                    false
-                } else if media_mode == MediaMode::Motion || last_was_motion {
-                    // While actively receiving new motion frames, stay in low-latency H.264
-                    // without scanning 25MB exact tiles on every frame; settle only after 1.2s
-                    // of true stillness.
-                    true
-                } else {
-                    match exact_encoder.count_dirty_tiles_capped(
-                        epoch,
-                        &desc.mapping_id,
-                        captured.width,
-                        captured.height,
-                        &captured.rgb24,
-                        MOTION_DIRTY_TILE_THRESHOLD,
-                    ) {
-                        None => true,
-                        Some(0) => continue,
-                        Some(n) if n >= MOTION_DIRTY_TILE_THRESHOLD => true,
-                        Some(_) => false,
-                    }
-                };
+                let send_h264 = !settle_now && media_mode != MediaMode::Exact;
                 #[cfg(not(feature = "h264"))]
                 let send_h264 = false;
 
@@ -1473,12 +1454,22 @@ async fn run_host_session_loop(
                     if !last_was_motion {
                         h264_encoder.request_keyframe();
                     }
-                    let hf = h264_encoder.encode(
+                    let hf = match h264_encoder.encode(
                         &captured.rgb24,
                         captured.width,
                         captured.height,
                         true,
-                    )?;
+                    ) {
+                        Ok(hf) => hf,
+                        Err(err) => {
+                            crate::diagnostics::log_warn(
+                                "host",
+                                &format!("H.264 编码瞬态异常，已重置编码器: {err}"),
+                            );
+                            h264_encoder.reset();
+                            continue;
+                        }
+                    };
                     let msg = SessionMessage::H264Frame {
                         epoch,
                         seq,
@@ -1508,15 +1499,28 @@ async fn run_host_session_loop(
                     exact_encoder.reset_baseline();
                     epoch += 1;
                 }
+                let rgb24 = std::sync::Arc::try_unwrap(captured.rgb24)
+                    .unwrap_or_else(|arc| (*arc).clone());
                 let frame = ExactFrame {
                     epoch,
                     seq,
                     display_id: desc.mapping_id.clone(),
                     width: captured.width,
                     height: captured.height,
-                    rgb24: captured.rgb24.as_ref().clone(),
+                    rgb24,
                 };
-                let packets = exact_encoder.encode(&frame)?;
+                let packets = match exact_encoder.encode(&frame) {
+                    Ok(pkts) => pkts,
+                    Err(err) => {
+                        crate::diagnostics::log_warn(
+                            "host",
+                            &format!("无损帧编码瞬态异常，已重置基线: {err}"),
+                        );
+                        exact_encoder.reset_baseline();
+                        epoch += 1;
+                        continue;
+                    }
+                };
                 let mut encoded_records = Vec::with_capacity(packets.len());
                 for pkt in packets {
                     encoded_records.push(SessionMessage::Exact(pkt).encode()?);

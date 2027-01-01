@@ -215,6 +215,8 @@ pub struct ZireaelApp {
     pub(super) session: Option<ActiveSessionHandle>,
     pub(super) last_target: Option<ConnectTarget>,
     pub(super) viewer_disconnected: bool,
+    auto_reconnect_attempts: u8,
+    auto_reconnect_gen: u64,
     pub(super) control_center_open: bool,
     pub(super) quality_preset: QualityPreset,
     pub(super) last_h264_preset: QualityPreset,
@@ -1111,6 +1113,8 @@ impl ZireaelApp {
             session: None,
             last_target: None,
             viewer_disconnected: false,
+            auto_reconnect_attempts: 0,
+            auto_reconnect_gen: 0,
             control_center_open: false,
             quality_preset,
             last_h264_preset,
@@ -1981,6 +1985,8 @@ impl ZireaelApp {
         }
         self.last_target = Some(target.clone());
         self.viewer_disconnected = false;
+        self.auto_reconnect_attempts = 0;
+        self.auto_reconnect_gen = self.auto_reconnect_gen.wrapping_add(1);
         self.control_center_open = false;
         self.term_open = false;
         self.term_output.clear();
@@ -2062,6 +2068,8 @@ impl ZireaelApp {
         self.stage_hovered = false;
         self.sync_grab_hardware();
         self.viewer_disconnected = false;
+        self.auto_reconnect_attempts = 0;
+        self.auto_reconnect_gen = self.auto_reconnect_gen.wrapping_add(1);
         self.control_center_open = false;
         self.term_open = false;
         self.term_output.clear();
@@ -2447,6 +2455,7 @@ impl ZireaelApp {
                     self.active_stream_index = active_stream_index;
                     self.can_input = can_input;
                     self.viewer_disconnected = false;
+                    self.auto_reconnect_attempts = 0;
                     self.viewer_banner = "等待画面...".into();
                     if let Some(s) = &self.session {
                         match self.quality_preset {
@@ -2561,8 +2570,48 @@ impl ZireaelApp {
                             self.notify_error(friendly, cx);
                         }
                     } else {
-                        self.viewer_disconnected = true;
-                        self.viewer_banner = friendly;
+                        let non_retryable = reason.contains("验证失败")
+                            || reason.contains("密码")
+                            || reason.contains("revoked")
+                            || reason.contains("paused")
+                            || reason.contains("拒绝");
+                        if !non_retryable
+                            && self.auto_reconnect_attempts < 3
+                            && self.last_target.is_some()
+                        {
+                            self.auto_reconnect_attempts += 1;
+                            let attempt = self.auto_reconnect_attempts;
+                            let delay_secs = u64::from(attempt);
+                            self.auto_reconnect_gen = self.auto_reconnect_gen.wrapping_add(1);
+                            let expected_gen = self.auto_reconnect_gen;
+                            self.viewer_disconnected = true;
+                            self.viewer_banner =
+                                format!("网络波动，正在自动重连 ({attempt}/3)...");
+                            let tokio = self.tokio.clone();
+                            let (tx, rx) = async_channel::bounded::<()>(1);
+                            tokio.spawn(async move {
+                                tokio::time::sleep(Duration::from_secs(delay_secs)).await;
+                                let _ = tx.send(()).await;
+                            });
+                            cx.spawn_in(window, async move |this, cx| {
+                                if rx.recv().await.is_ok() {
+                                    let _ = this.update_in(cx, |view, window, cx| {
+                                        if view.screen == ScreenMode::Viewer
+                                            && view.viewer_disconnected
+                                            && view.auto_reconnect_gen == expected_gen
+                                        {
+                                            if let Some(target) = view.last_target.clone() {
+                                                view.start_viewer(target, window, cx);
+                                            }
+                                        }
+                                    });
+                                }
+                            })
+                            .detach();
+                        } else {
+                            self.viewer_disconnected = true;
+                            self.viewer_banner = friendly;
+                        }
                     }
                 }
                 SessionNotice::Error(err) => {
