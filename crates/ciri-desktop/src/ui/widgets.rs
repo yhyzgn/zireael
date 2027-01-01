@@ -2,7 +2,7 @@ use gpui::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, IntoElement, Rgba, SharedString,
     Window, div, prelude::*, px,
 };
-use liora_components::Spinner;
+use liora_components::spin_icon;
 use liora_core::{Config, ThemeMode, apply_theme_mode};
 use liora_icons::Icon;
 use liora_icons_lucide::IconName;
@@ -269,6 +269,8 @@ pub fn zr_button_loading(
     loading: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let btn_id: ElementId = id.into();
+    let spin_id = ElementId::Name(format!("{btn_id}-spin").into());
     let (bg, hover_bg, fg, border_color) = btn_palette(theme, kind);
 
     let (height_px, px_pad, icon_sz, font_sz, radius_px) = match size {
@@ -277,7 +279,7 @@ pub fn zr_button_loading(
     };
 
     div()
-        .id(id)
+        .id(btn_id)
         .flex()
         .items_center()
         .justify_center()
@@ -295,15 +297,15 @@ pub fn zr_button_loading(
         })
         .on_click(on_click)
         .when(loading, |row| {
-            let spinner = if icon == Some(IconName::RefreshCw) {
-                Spinner::new()
-                    .size(px(icon_sz))
-                    .color(fg)
-                    .icon(IconName::RefreshCw)
+            let spin_ic = if icon == Some(IconName::RefreshCw) {
+                IconName::RefreshCw
             } else {
-                Spinner::new().size(px(icon_sz)).color(fg)
+                IconName::LoaderCircle
             };
-            row.child(spinner)
+            row.child(spin_icon(
+                spin_id,
+                Icon::new(spin_ic).size_units(icon_sz).color(fg),
+            ))
         })
         .when(!loading, |row| {
             row.when_some(icon, |row, ic| {

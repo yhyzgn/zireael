@@ -1014,11 +1014,12 @@ impl ZireaelApp {
                 .size_full()
                 .gap(px(16.0))
                 .when(!disconnected, |col| {
-                    col.child(
-                        liora_components::Spinner::new()
-                            .size(px(28.0))
+                    col.child(liora_components::spin_icon(
+                        "viewer-connecting-spin",
+                        liora_icons::Icon::new(IconName::LoaderCircle)
+                            .size_units(28.0)
                             .color(gpui::white()),
-                    )
+                    ))
                 })
                 .child(
                     div()

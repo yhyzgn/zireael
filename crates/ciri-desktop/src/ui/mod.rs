@@ -3111,12 +3111,12 @@ fn sb_action_item_loading(
             .hover(move |s| s.bg(hover_bg))
             .on_click(on_click)
             .when(loading, |row| {
-                row.child(
-                    liora_components::Spinner::new()
-                        .small()
-                        .icon(IconName::RefreshCw)
+                row.child(liora_components::spin_icon(
+                    gpui::ElementId::Name(format!("{id}-spin").into()),
+                    liora_icons::Icon::new(IconName::RefreshCw)
+                        .size_units(12.0)
                         .color(fg),
-                )
+                ))
             })
             .when(!loading, |row| {
                 row.when_some(icon, |row, ic| {
