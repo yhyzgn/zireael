@@ -690,6 +690,28 @@ const SERVER_SHARE_PREFIX: &str = "zr1:";
 const SERVER_SHARE_MAGIC: [u8; 4] = *b"ZRC1";
 const SERVER_SHARE_VERSION: u8 = 1;
 
+/// Formats a remote device ID input string live as the user types or pastes:
+/// when the non-whitespace characters are purely ASCII digits (or digits separated by spaces/hyphens),
+/// groups them every 3 digits separated by a single space (e.g. `688575789` -> `688 575 789`).
+/// Custom alphanumeric IDs are returned unchanged.
+pub fn format_device_id_input(raw: &str) -> String {
+    let digits_only: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
+    if digits_only.is_empty() || !digits_only.bytes().all(|b| b.is_ascii_digit()) {
+        return raw.to_owned();
+    }
+    let mut out = String::with_capacity(digits_only.len() + digits_only.len() / 3);
+    for (idx, ch) in digits_only.chars().enumerate() {
+        if idx > 0 && idx % 3 == 0 {
+            out.push(' ');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// Returns `true` when `addr` looks like a public/non-LAN server endpoint (public IP or public
 /// domain name), so the UI can warn the user if no shared server access key is configured.
 pub fn is_public_server_addr(addr: &str) -> bool {
@@ -1454,5 +1476,18 @@ mod tests {
         assert!(is_public_server_addr("203.0.113.10:21116"));
         assert!(is_public_server_addr("relay.example.com:21117"));
         assert!(is_public_server_addr("[2001:db8::1]:21116"));
+    }
+
+    #[test]
+    fn formats_device_id_input_every_three_digits_and_preserves_alphanumeric() {
+        assert_eq!(format_device_id_input(""), "");
+        assert_eq!(format_device_id_input("68"), "68");
+        assert_eq!(format_device_id_input("688"), "688");
+        assert_eq!(format_device_id_input("6885"), "688 5");
+        assert_eq!(format_device_id_input("688 "), "688");
+        assert_eq!(format_device_id_input("688575789"), "688 575 789");
+        assert_eq!(format_device_id_input("688-575-789"), "688 575 789");
+        assert_eq!(format_device_id_input("688 575 789"), "688 575 789");
+        assert_eq!(format_device_id_input("zr-fedora-host"), "zr-fedora-host");
     }
 }

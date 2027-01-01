@@ -357,6 +357,17 @@ impl ZireaelApp {
                 .id("quick-target-input")
                 .placeholder("例如 482 917 305")
                 .clearable(true)
+                .on_change(|val, cx| {
+                    let formatted = crate::storage::format_device_id_input(val);
+                    if formatted != val {
+                        let entity = cx.entity().downgrade();
+                        cx.defer(move |cx| {
+                            let _ = entity.update(cx, |input, cx| {
+                                input.set_value(formatted, cx);
+                            });
+                        });
+                    }
+                })
                 .on_enter(move |_input, _val, window, cx| {
                     let weak = weak_enter_target.clone();
                     window.defer(cx, move |window, cx| {
