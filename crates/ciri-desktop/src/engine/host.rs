@@ -1270,6 +1270,16 @@ impl Drop for HostEncoderWorker {
         toggles.lock_on_disconnect,
         event_tx,
     );
+    if host_guard.is_privacy_active() {
+        let _ = send_msg(
+            &mut ch,
+            &SessionMessage::HostActionResult {
+                ok: true,
+                message: "隐私模式已开启（被控端已自动启用，仅本次远控有效）".into(),
+            },
+        )
+        .await;
+    }
     let mut encoder = HostEncoderWorker::spawn();
     let mut encoder_busy = false;
     let mut media_mode = MediaMode::Auto;

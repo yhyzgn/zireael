@@ -2454,6 +2454,7 @@ impl ZireaelApp {
                     self.streams = streams;
                     self.active_stream_index = active_stream_index;
                     self.can_input = can_input;
+                    self.remote_privacy_active = false;
                     self.viewer_disconnected = false;
                     self.auto_reconnect_attempts = 0;
                     self.viewer_banner = "等待画面...".into();

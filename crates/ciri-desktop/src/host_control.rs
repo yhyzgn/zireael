@@ -138,6 +138,10 @@ impl HostSessionGuard {
         guard
     }
 
+    pub fn is_privacy_active(&self) -> bool {
+        self.privacy_active
+    }
+
     pub fn set_privacy(&mut self, enabled: bool) -> Result<String, String> {
         // On Linux Wayland, PipeWire captures the entire compositor output so a fullscreen
         // curtain window would blind the remote controller; always use hardware DPMS blanking

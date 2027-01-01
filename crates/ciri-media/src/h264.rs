@@ -238,12 +238,12 @@ impl H264Encoder {
             .complexity(Complexity::Low)
             .rate_control_mode(RateControlMode::Quality)
             .bitrate(BitRate::from_bps(self.bitrate_bps))
-            .qp(QpRange::new(10, 22))
+            .qp(QpRange::new(16, 28))
             .max_frame_rate(FrameRate::from_hz(60.0))
             .skip_frames(false)
             .background_detection(false)
             .adaptive_quantization(false)
-            .scene_change_detect(true)
+            .scene_change_detect(false)
             .num_threads(threads);
         let api = OpenH264API::from_source();
         let enc = Encoder::with_api_config(api, cfg)
