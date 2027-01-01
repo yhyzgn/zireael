@@ -2711,6 +2711,7 @@ impl ZireaelApp {
                 .id("auth-modal-backdrop")
                 .absolute()
                 .inset_0()
+                .occlude()
                 .bg(gpui::rgba(0x00000088))
                 .flex()
                 .items_center()

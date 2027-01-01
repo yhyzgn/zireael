@@ -853,9 +853,9 @@ pub fn decode_server_config_code(input: &str) -> Result<ServerConfigShare> {
     Ok(share)
 }
 
-/// Built-in shareable full remote-connect payload encoded as a `zrc1:<base64url>` token.
-/// Carries device ID, optional password (temp or fixed), optional device name/OS, and optional
-/// server coordinates so the receiving client can connect in one scan/paste.
+/// Built-in shareable remote-connect payload encoded as a `zrc1:<base64url>` token.
+/// Carries device ID, optional password (temp or fixed), and optional device name/OS
+/// (intentionally excludes server coordinates, which belong to `zr1:`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectConfigShare {
     pub v: u8,
@@ -869,14 +869,6 @@ pub struct ConnectConfigShare {
     pub n: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub os: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub s: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub r: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub k: String,
-    #[serde(default = "default_true")]
-    pub p: bool,
 }
 
 /// Encodes a full remote-connect payload into an integrity-checked `zrc1:<base64url>` token.

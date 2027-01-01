@@ -29,7 +29,7 @@ use super::widgets::{
     BtnKind, BtnSize, apply_zireael_theme, bento_card, inset_panel, meta_pill, segmented_bar,
     sr_icon_button, zr_button,
 };
-use super::{NavPage, QualityPreset, ZireaelApp};
+use super::{NavPage, QualityPreset, SettingsTab, ZireaelApp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum QrModalMode {
@@ -97,16 +97,6 @@ impl ZireaelApp {
         verified_fixed_pw: Option<String>,
     ) -> QrModalState {
         let formatted_id = format_device_id(&self.settings.device_id);
-        let has_server = self.settings.has_relay_server();
-        let (s, r, k) = if has_server {
-            (
-                self.settings.server_addr.clone(),
-                self.settings.relay_addr.clone(),
-                self.settings.server_key.clone(),
-            )
-        } else {
-            (String::new(), String::new(), String::new())
-        };
 
         match pw_mode {
             ConnectQrPasswordMode::IdOnly => QrModalState {
@@ -146,23 +136,15 @@ impl ZireaelApp {
                     pm: "temp".into(),
                     n: local_hostname_label(),
                     os: OsKind::current().as_str().to_owned(),
-                    s,
-                    r,
-                    k,
-                    p: self.settings.auto_lan_direct,
                 };
                 let payload = encode_connect_config_code(&share).unwrap_or_else(|_| formatted_id.clone());
-                let mut tags = vec![format!("识别码 {formatted_id}"), "含临时密码".into()];
-                if has_server {
-                    tags.push("含服务器配置".into());
-                }
                 QrModalState {
                     kind: QrShareKind::Connect,
                     mode: QrModalMode::Show,
                     title_override: None,
                     display_hint: compact_payload_preview(&payload),
                     payload,
-                    summary_tags: tags,
+                    summary_tags: vec![format!("识别码 {formatted_id}"), "含临时密码".into()],
                     connect_pw_mode: pw_mode,
                     verified_fixed_pw,
                     needs_fixed_verify: false,
@@ -210,23 +192,15 @@ impl ZireaelApp {
                     pm: "fixed".into(),
                     n: local_hostname_label(),
                     os: OsKind::current().as_str().to_owned(),
-                    s,
-                    r,
-                    k,
-                    p: self.settings.auto_lan_direct,
                 };
                 let payload = encode_connect_config_code(&share).unwrap_or_else(|_| formatted_id.clone());
-                let mut tags = vec![format!("识别码 {formatted_id}"), "含固定密码".into()];
-                if has_server {
-                    tags.push("含服务器配置".into());
-                }
                 QrModalState {
                     kind: QrShareKind::Connect,
                     mode: QrModalMode::Show,
                     title_override: None,
                     display_hint: compact_payload_preview(&payload),
                     payload,
-                    summary_tags: tags,
+                    summary_tags: vec![format!("识别码 {formatted_id}"), "含固定密码".into()],
                     connect_pw_mode: pw_mode,
                     verified_fixed_pw,
                     needs_fixed_verify: false,
@@ -259,7 +233,6 @@ impl ZireaelApp {
         let resolved = dev.resolved_with(&self.settings);
         let formatted_id = format_device_id(&resolved.peer_id);
         let has_pw = !resolved.password.trim().is_empty();
-        let has_server = !resolved.hbbs.trim().is_empty() && !resolved.relay.trim().is_empty();
         let share = ConnectConfigShare {
             v: 1,
             id: resolved.peer_id.clone(),
@@ -267,22 +240,17 @@ impl ZireaelApp {
             pm: if has_pw { "fixed".into() } else { "none".into() },
             n: resolved.name.clone(),
             os: resolved.os_kind.clone(),
-            s: resolved.hbbs.clone(),
-            r: resolved.relay.clone(),
-            k: resolved.relay_key.clone(),
-            p: self.settings.auto_lan_direct,
         };
         match encode_connect_config_code(&share) {
             Ok(code) => {
-                let mut tags = vec![format!("识别码 {formatted_id}")];
-                tags.push(if has_pw {
-                    "含已存密码".into()
-                } else {
-                    "不含密码".into()
-                });
-                if has_server {
-                    tags.push("含服务器配置".into());
-                }
+                let tags = vec![
+                    format!("识别码 {formatted_id}"),
+                    if has_pw {
+                        "含已存密码".into()
+                    } else {
+                        "不含密码".into()
+                    },
+                ];
                 self.qr_modal = Some(QrModalState {
                     kind: QrShareKind::Connect,
                     mode: QrModalMode::Show,
@@ -636,23 +604,6 @@ impl ZireaelApp {
                     self.quick_name_input
                         .update(cx, |inp, cx| inp.set_value(c.n.clone(), cx));
                 }
-                let mut imported_server = false;
-                if !self.settings.has_relay_server()
-                    && !c.s.trim().is_empty()
-                    && !c.r.trim().is_empty()
-                {
-                    self.apply_server_config_share(
-                        ServerConfigShare {
-                            v: 1,
-                            s: c.s.clone(),
-                            r: c.r.clone(),
-                            k: c.k.clone(),
-                            p: c.p,
-                        },
-                        cx,
-                    );
-                    imported_server = true;
-                }
                 self.nav = NavPage::Remote;
                 let pw_desc = if has_pw {
                     match c.pm.as_str() {
@@ -663,14 +614,9 @@ impl ZireaelApp {
                 } else {
                     ""
                 };
-                let srv_desc = if imported_server {
-                    "（已自动补全服务器配置）"
-                } else {
-                    ""
-                };
                 log_info("qr", &format!("已识别连接信息: {formatted_id}{pw_desc}"));
                 self.notify_success(
-                    format!("已识别连接信息：{formatted_id}{pw_desc}{srv_desc}，点击「远程控制」即可连接"),
+                    format!("已识别连接信息：{formatted_id}{pw_desc}，点击「远程控制」即可连接"),
                     cx,
                 );
                 cx.notify();
@@ -900,6 +846,11 @@ impl ZireaelApp {
                     ));
                 }
 
+                let show_goto_fixed_btn = is_local_connect
+                    && modal.connect_pw_mode == ConnectQrPasswordMode::Fixed
+                    && !(self.settings.fixed_password_enabled
+                        && self.settings.fixed_password_hash.is_some());
+
                 let mut body = bento_card(&theme)
                     .w(px(436.0))
                     .gap(px(14.0))
@@ -911,15 +862,38 @@ impl ZireaelApp {
                     .when_some(modal.error_hint, |c, hint| {
                         c.child(
                             div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
                                 .px(px(10.0))
                                 .py(px(7.0))
                                 .rounded(px(8.0))
                                 .bg(theme.warning.light_9)
                                 .border_1()
                                 .border_color(theme.warning.base.opacity(0.30))
-                                .text_xs()
-                                .text_color(theme.warning.base)
-                                .child(hint),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(theme.warning.base)
+                                        .child(hint),
+                                )
+                                .when(show_goto_fixed_btn, |row| {
+                                    row.child(zr_button(
+                                        "qr-goto-fixed-settings",
+                                        &theme,
+                                        BtnKind::WarningSoft,
+                                        BtnSize::Compact,
+                                        Some(IconName::Settings),
+                                        "去设置",
+                                        cx.listener(|this, _ev, _w, cx| {
+                                            this.qr_modal = None;
+                                            this.open_settings_tab(SettingsTab::Security, cx);
+                                        }),
+                                    ))
+                                }),
                         )
                     });
 
@@ -1124,10 +1098,12 @@ impl ZireaelApp {
                 .id("qr-modal-backdrop")
                 .absolute()
                 .inset_0()
+                .occlude()
                 .bg(gpui::rgba(0x00000088))
                 .flex()
                 .items_center()
                 .justify_center()
+                .on_mouse_down(gpui::MouseButton::Left, |_ev, _w, cx| cx.stop_propagation())
                 .child(card),
         )
     }

@@ -240,7 +240,7 @@ mod tests {
             ParsedQrPayload::DeviceId("688 575 789".into())
         );
 
-        // 2. Full Connect Package (zrc1:) with temp password + server coords
+        // 2. Connect Package (zrc1:) with temp password (no server coords)
         let conn_code = encode_connect_config_code(&ConnectConfigShare {
             v: 1,
             id: "688575789".into(),
@@ -248,10 +248,6 @@ mod tests {
             pm: "temp".into(),
             n: "Workstation".into(),
             os: "linux".into(),
-            s: "10.10.0.89:21116".into(),
-            r: "10.10.0.89:21117".into(),
-            k: "RCAk3+nz556ZC+k8rnX1wopRsCnthla7uoThkoWbHzY=".into(),
-            p: true,
         })
         .expect("encode connect");
         assert!(conn_code.starts_with("zrc1:"));
@@ -263,9 +259,7 @@ mod tests {
                 assert_eq!(c.pw, "k7m9px");
                 assert_eq!(c.pm, "temp");
                 assert_eq!(c.n, "Workstation");
-                assert_eq!(c.s, "10.10.0.89:21116");
-                assert_eq!(c.r, "10.10.0.89:21117");
-                assert!(c.p);
+                assert_eq!(c.os, "linux");
             }
             other => panic!("expected ConnectConfig, got {other:?}"),
         }
