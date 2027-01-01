@@ -139,7 +139,11 @@ impl HostSessionGuard {
     }
 
     pub fn set_privacy(&mut self, enabled: bool) -> Result<String, String> {
-        if self.privacy_style == "dpms" {
+        // On Linux Wayland, PipeWire captures the entire compositor output so a fullscreen
+        // curtain window would blind the remote controller; always use hardware DPMS blanking
+        // for live remote privacy mode on Linux.
+        let use_dpms = self.privacy_style == "dpms" || cfg!(target_os = "linux");
+        if use_dpms {
             let res = set_privacy_mode(enabled);
             if res.is_ok() {
                 self.privacy_active = enabled;
@@ -150,9 +154,9 @@ impl HostSessionGuard {
             let _ = tx.try_send(HostServiceEvent::PrivacyCurtain(enabled));
             self.privacy_active = enabled;
             return Ok(if enabled {
-                "隐私模式已开启（已展开多屏隐私幕布）".into()
+                "隐私模式已开启（被控端已展开防采集幕布，远端可正常操控）".into()
             } else {
-                "隐私模式已关闭（已恢复桌面显示）".into()
+                "隐私模式已关闭（已恢复被控端桌面显示）".into()
             });
         }
         Err("当前无 GUI 宿主实例，无法展开隐私幕布".into())
@@ -162,7 +166,7 @@ impl HostSessionGuard {
 impl Drop for HostSessionGuard {
     fn drop(&mut self) {
         if self.privacy_active {
-            if self.privacy_style == "dpms" {
+            if self.privacy_style == "dpms" || cfg!(target_os = "linux") {
                 if let Err(err) = set_privacy_mode(false) {
                     log_warn("privacy", &format!("断开时恢复物理显示失败: {err}"));
                 } else {

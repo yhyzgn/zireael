@@ -66,3 +66,25 @@ pub fn clipboard_sequence_number() -> Option<u32> {
         None
     }
 }
+
+/// Excludes a privacy curtain window from OS screen capture (`WDA_EXCLUDEFROMCAPTURE` on Windows,
+/// `NSWindowSharingNone` on macOS) and optionally makes it click-through & non-activating so the
+/// remote controller sees and controls the real desktop underneath.
+pub fn configure_privacy_curtain_window<W: raw_window_handle::HasWindowHandle>(
+    window: &W,
+    click_through: bool,
+) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows::configure_privacy_curtain_window(window, click_through)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::configure_privacy_curtain_window(window, click_through)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = (window, click_through);
+        false
+    }
+}

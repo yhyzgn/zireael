@@ -78,6 +78,49 @@ extern "C" {
     fn CFRelease(cf: *const c_void);
 }
 
+#[link(name = "objc")]
+extern "C" {
+    fn sel_registerName(name: *const std::ffi::c_char) -> *mut c_void;
+    fn objc_msgSend();
+}
+
+/// Excludes a macOS privacy curtain `NSWindow` from ScreenCaptureKit / CGWindowList capture
+/// (`NSWindowSharingNone`) and optionally makes it click-through and screen-saver topmost.
+pub fn configure_privacy_curtain_window<W: HasWindowHandle>(window: &W, click_through: bool) -> bool {
+    let Ok(handle) = window.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else {
+        return false;
+    };
+    let ns_view = h.ns_view.as_ptr();
+    unsafe {
+        let msg_get_obj: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+            std::mem::transmute(objc_msgSend as *const ());
+        let msg_set_usize: unsafe extern "C" fn(*mut c_void, *mut c_void, usize) =
+            std::mem::transmute(objc_msgSend as *const ());
+        let msg_set_isize: unsafe extern "C" fn(*mut c_void, *mut c_void, isize) =
+            std::mem::transmute(objc_msgSend as *const ());
+        let msg_set_bool: unsafe extern "C" fn(*mut c_void, *mut c_void, i8) =
+            std::mem::transmute(objc_msgSend as *const ());
+
+        let sel_window = sel_registerName(c"window".as_ptr());
+        let ns_window = msg_get_obj(ns_view, sel_window);
+        if ns_window.is_null() {
+            return false;
+        }
+        let sel_sharing = sel_registerName(c"setSharingType:".as_ptr());
+        msg_set_usize(ns_window, sel_sharing, 0); // NSWindowSharingNone
+        if click_through {
+            let sel_ignore = sel_registerName(c"setIgnoresMouseEvents:".as_ptr());
+            msg_set_bool(ns_window, sel_ignore, 1);
+            let sel_level = sel_registerName(c"setLevel:".as_ptr());
+            msg_set_isize(ns_window, sel_level, 1000); // NSScreenSaverWindowLevel
+        }
+        true
+    }
+}
+
 enum GrabCmd {
     SetShortcutsInhibit(bool),
     SetPointerConfine(bool),

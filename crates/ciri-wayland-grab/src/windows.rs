@@ -24,6 +24,20 @@ const IMAGE_ICON: u32 = 1;
 const LR_DEFAULTCOLOR: u32 = 0x0000;
 const PM_REMOVE: u32 = 0x0001;
 
+const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
+const GWL_EXSTYLE: i32 = -20;
+const WS_EX_TOPMOST: isize = 0x0000_0008;
+const WS_EX_TRANSPARENT: isize = 0x0000_0020;
+const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+const WS_EX_LAYERED: isize = 0x0008_0000;
+const WS_EX_NOACTIVATE: isize = 0x0800_0000;
+const LWA_ALPHA: u32 = 0x0000_0002;
+const HWND_TOPMOST: isize = -1;
+const SWP_NOSIZE: u32 = 0x0001;
+const SWP_NOMOVE: u32 = 0x0002;
+const SWP_NOACTIVATE: u32 = 0x0010;
+const SWP_FRAMECHANGED: u32 = 0x0020;
+
 const VK_TAB: u32 = 0x09;
 const VK_ESCAPE: u32 = 0x1B;
 const VK_LCONTROL: u32 = 0xA2;
@@ -103,12 +117,67 @@ extern "system" {
     ) -> *mut c_void;
     fn SendMessageW(hwnd: *mut c_void, msg: u32, w_param: usize, l_param: isize) -> isize;
     fn GetClipboardSequenceNumber() -> u32;
+    fn SetWindowDisplayAffinity(hwnd: *mut c_void, dw_affinity: u32) -> i32;
+    fn GetWindowLongPtrW(hwnd: *mut c_void, n_index: i32) -> isize;
+    fn SetWindowLongPtrW(hwnd: *mut c_void, n_index: i32, dw_new_long: isize) -> isize;
+    fn SetLayeredWindowAttributes(
+        hwnd: *mut c_void,
+        cr_key: u32,
+        b_alpha: u8,
+        dw_flags: u32,
+    ) -> i32;
+    fn SetWindowPos(
+        hwnd: *mut c_void,
+        hwnd_insert_after: *mut c_void,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        u_flags: u32,
+    ) -> i32;
 }
 
 /// Returns the Win32 clipboard sequence counter (~1µs, zero process spawns) so callers only
 /// invoke clipboard read helpers when the OS clipboard actually changed.
 pub fn clipboard_sequence_number() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
+}
+
+/// Marks a privacy curtain window as invisible to DXGI/WGC/GDI screen capture
+/// (`WDA_EXCLUDEFROMCAPTURE`) and, when `click_through` is true, makes it topmost,
+/// non-activating, and mouse-transparent so remote input reaches the real desktop underneath.
+pub fn configure_privacy_curtain_window<W: HasWindowHandle>(window: &W, click_through: bool) -> bool {
+    let Ok(handle) = window.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::Win32(h) = handle.as_raw() else {
+        return false;
+    };
+    let hwnd = h.hwnd.get() as *mut c_void;
+    unsafe {
+        let excluded = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) != 0;
+        if click_through {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let next_ex = ex
+                | WS_EX_TOPMOST
+                | WS_EX_LAYERED
+                | WS_EX_TRANSPARENT
+                | WS_EX_NOACTIVATE
+                | WS_EX_TOOLWINDOW;
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex);
+            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST as *mut c_void,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+        excluded
+    }
 }
 
 #[link(name = "kernel32")]

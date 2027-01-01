@@ -608,7 +608,14 @@ fn spawn_curtain_view(
     cx: &mut App,
 ) -> gpui::Entity<PrivacyCurtainView> {
     let focus_handle = cx.focus_handle();
-    focus_handle.focus(window, cx);
+    if !spec.is_preview {
+        let excluded = ciri_wayland_grab::configure_privacy_curtain_window(window, true);
+        if excluded {
+            log_info("privacy", "已启用系统级采集排除与鼠标穿透（远端可正常查看与操控桌面）");
+        }
+    } else {
+        focus_handle.focus(window, cx);
+    }
     let ui_font = ui_font_family(cx);
     let (clock_time, clock_date) = current_local_clock();
     cx.new(|cx| {
@@ -670,6 +677,7 @@ pub fn show_privacy_curtain(spec: PrivacyCurtainSpec, cx: &mut App) {
             titlebar: None,
             is_movable: false,
             is_resizable: false,
+            focus: spec.is_preview,
             ..Default::default()
         };
         let s = spec.clone();
@@ -685,6 +693,7 @@ pub fn show_privacy_curtain(spec: PrivacyCurtainSpec, cx: &mut App) {
                 titlebar: None,
                 is_movable: false,
                 is_resizable: false,
+                focus: spec.is_preview,
                 ..Default::default()
             };
             let s = spec.clone();
