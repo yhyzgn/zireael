@@ -91,13 +91,6 @@ impl ZireaelApp {
                         session.send(EngineCommand::FlushPendingClipboardOffer);
                     }
                 }
-                if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
-                    && ev.keystroke.key.eq_ignore_ascii_case("c")
-                {
-                    if let Some(session) = &this.session {
-                        session.send(EngineCommand::SyncClipboardNow);
-                    }
-                }
                 if let Some(ks) = keystroke_to_x11_keysym(
                     &ev.keystroke.key,
                     ev.keystroke.key_char.as_deref(),
@@ -179,18 +172,28 @@ impl ZireaelApp {
             self.viewer_banner.clone()
         };
 
-        let mut left_group = div().flex().items_center().gap(px(8.0)).child(zr_button(
-            "stage-back-home",
-            &theme,
-            BtnKind::Secondary,
-            BtnSize::Compact,
-            Some(IconName::ArrowLeft),
-            self.peer_label.clone(),
-            cx.listener(|this, _ev, window, cx| {
-                this.stop_viewer(window);
-                cx.notify();
-            }),
-        ));
+        let mut left_group = div().flex().items_center().gap(px(8.0)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .h(px(32.0))
+                .px(px(10.0))
+                .rounded(px(7.0))
+                .bg(theme.neutral.hover)
+                .child(
+                    liora_icons::Icon::new(IconName::Monitor)
+                        .size_units(14.0)
+                        .color(theme.neutral.text_2),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.neutral.text_1)
+                        .child(self.peer_label.clone()),
+                ),
+        );
 
         if streams.len() > 1 {
             let weak_disp = cx.entity().downgrade();
@@ -421,13 +424,9 @@ impl ZireaelApp {
 
     fn render_control_center_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Config>().theme.clone();
-        let current_preset = self.quality_preset;
         let current_mode = self.media_mode;
-        let current_fit = self.fit_mode;
         let can_input = self.can_input;
         let input_muted = self.input_muted;
-        let active_idx = self.active_stream_index;
-        let streams = self.streams.clone();
         let toast = self.active_stage_toast().map(|(e, t)| (e, t.to_owned()));
 
         let status_tag = if !can_input {
@@ -467,29 +466,7 @@ impl ZireaelApp {
             )
         };
 
-        let grabbed = self.grab_requested;
         let confine_wanted = self.pointer_confine_wanted;
-        let grab_note = if !self.grab_caps.shortcuts_inhibit_supported {
-            "当前桌面环境未提供快捷键抑制协议".to_owned()
-        } else if grabbed {
-            let kb = if self.shortcuts_inhibited {
-                "快捷键独占已激活"
-            } else {
-                "等待桌面授权快捷键独占"
-            };
-            let ptr = if confine_wanted {
-                if self.pointer_confined {
-                    " · 鼠标已锁定"
-                } else {
-                    " · 收起面板后锁定鼠标"
-                }
-            } else {
-                ""
-            };
-            format!("{kb}{ptr} · 单按右 Ctrl 立即释放")
-        } else {
-            "开启后 Alt+Tab / Super 等全部物理组合键直传 · 单按右 Ctrl 释放".to_owned()
-        };
 
         let metrics_summary = if let Some(f) = &self.current_frame {
             let codec = self.last_codec.map_or("...", FrameCodec::label);
@@ -560,154 +537,65 @@ impl ZireaelApp {
             body = body.child(stage_toast_pill(&theme, is_err, text));
         }
 
-        // Exclusive input grab section
-        if can_input {
-            let mut grab_header = div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .w_full()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.neutral.text_1)
-                        .child("键鼠独占与释放（右 Ctrl）"),
-                );
-            if self.grab_caps.pointer_constraints_supported {
-                grab_header = grab_header.child(zr_button(
-                    "cc-confine-toggle",
-                    &theme,
-                    if confine_wanted {
-                        BtnKind::PrimarySoft
-                    } else {
-                        BtnKind::Secondary
-                    },
-                    BtnSize::Compact,
-                    Some(IconName::MousePointer),
-                    if confine_wanted {
-                        "锁鼠标：开"
-                    } else {
-                        "锁鼠标：关"
-                    },
-                    cx.listener(move |this, _ev, _w, cx| {
-                        this.pointer_confine_wanted = !confine_wanted;
-                        this.sync_grab_hardware();
-                        this.show_stage_toast(
-                            false,
-                            if this.pointer_confine_wanted {
-                                "已开启窗口锁鼠标"
-                            } else {
-                                "已关闭窗口锁鼠标"
-                            },
-                            cx,
-                        );
-                    }),
-                ));
-            }
-
-            let grab_action_btn = zr_button(
-                "cc-grab-main",
-                &theme,
-                if grabbed {
-                    BtnKind::SuccessSoft
-                } else {
-                    BtnKind::Primary
-                },
-                BtnSize::Regular,
-                Some(if grabbed {
-                    IconName::Lock
-                } else {
-                    IconName::Keyboard
-                }),
-                if grabbed {
-                    "释放键鼠到本机（或单按右 Ctrl）"
-                } else {
-                    "开启键鼠独占（全部物理组合键直传）"
-                },
-                cx.listener(move |this, _ev, _w, cx| {
-                    if grabbed {
-                        this.release_grab_to_local("已释放键鼠到本机", cx);
-                    } else {
-                        this.enable_grab(cx);
-                    }
-                }),
-            );
-
+        // Pointer confinement sub-option (grab toggle itself lives on the topbar)
+        if can_input && self.grab_caps.pointer_constraints_supported {
             body = body.child(
-                inset_panel(&theme)
-                    .gap(px(10.0))
-                    .child(grab_header)
-                    .child(div().text_xs().text_color(theme.neutral.text_3).child(grab_note))
-                    .child(grab_action_btn),
+                inset_panel(&theme).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .w_full()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.neutral.text_1)
+                                        .child("独占时锁定鼠标在窗口内"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.neutral.text_3)
+                                        .child("防止多屏移动时鼠标意外滑出（单按右 Ctrl 随时释放）"),
+                                ),
+                        )
+                        .child(zr_button(
+                            "cc-confine-toggle",
+                            &theme,
+                            if confine_wanted {
+                                BtnKind::PrimarySoft
+                            } else {
+                                BtnKind::Secondary
+                            },
+                            BtnSize::Compact,
+                            Some(IconName::MousePointer),
+                            if confine_wanted { "已开启" } else { "已关闭" },
+                            cx.listener(move |this, _ev, _w, cx| {
+                                this.pointer_confine_wanted = !confine_wanted;
+                                this.sync_grab_hardware();
+                                this.show_stage_toast(
+                                    false,
+                                    if this.pointer_confine_wanted {
+                                        "已开启窗口锁鼠标"
+                                    } else {
+                                        "已关闭窗口锁鼠标"
+                                    },
+                                    cx,
+                                );
+                            }),
+                        )),
+                ),
             );
         }
 
-        // Display switcher (when multi-monitor)
-        if streams.len() > 1 {
-            let mut disp_row = div().flex().flex_wrap().items_center().gap(px(8.0));
-            for s in streams {
-                let is_active = s.index == active_idx;
-                let idx = s.index;
-                let label = format!("屏{} {} ({}×{})", idx + 1, s.mapping_id, s.width, s.height);
-                disp_row = disp_row.child(zr_button(
-                    ("cc-disp", idx),
-                    &theme,
-                    if is_active {
-                        BtnKind::PrimarySoft
-                    } else {
-                        BtnKind::Secondary
-                    },
-                    BtnSize::Compact,
-                    Some(IconName::Monitor),
-                    label,
-                    cx.listener(move |this, _ev, _w, cx| {
-                        this.active_stream_index = idx;
-                        this.pan_x_frac = 0.5;
-                        this.pan_y_frac = 0.5;
-                        if let Some(session) = &this.session {
-                            session.send(EngineCommand::SwitchStream(idx));
-                        }
-                        this.show_stage_toast(false, format!("已切换到屏幕 {}", idx + 1), cx);
-                    }),
-                ));
-            }
-            body = body.child(cc_section(&theme, "远端显示器", disp_row));
-        }
-
-        // Quality preset segmented bar
-        let weak_q = cx.entity().downgrade();
-        let q_bar = segmented_bar(
-            "cc-q",
-            &theme,
-            vec![
-                (
-                    QualityPreset::Fast720,
-                    SharedString::from(QualityPreset::Fast720.label()),
-                ),
-                (
-                    QualityPreset::Balanced900,
-                    SharedString::from(QualityPreset::Balanced900.label()),
-                ),
-                (
-                    QualityPreset::Sharp1080,
-                    SharedString::from(QualityPreset::Sharp1080.label()),
-                ),
-                (
-                    QualityPreset::Exact4K,
-                    SharedString::from(QualityPreset::Exact4K.label()),
-                ),
-            ],
-            current_preset,
-            move |preset, _w, cx| {
-                let _ = weak_q.update(cx, |this, cx| {
-                    this.apply_quality_preset(preset, cx);
-                });
-            },
-        );
-
-        // Mode segmented bar
+        // Mode segmented bar + full-frame refresh
         let weak_m = cx.entity().downgrade();
         let m_bar = segmented_bar(
             "cc-m",
@@ -725,47 +613,12 @@ impl ZireaelApp {
             },
         );
 
-        // Scale segmented bar + view buttons
-        let weak_cc_fit = cx.entity().downgrade();
-        let fit_bar = segmented_bar(
-            "cc-fit",
-            &theme,
-            vec![
-                (FitMode::Fit, SharedString::from("适应窗口")),
-                (FitMode::Actual, SharedString::from("1:1 原始像素")),
-            ],
-            current_fit,
-            move |mode, _w, cx| {
-                let _ = weak_cc_fit.update(cx, |this, cx| {
-                    this.fit_mode = mode;
-                    this.pan_x_frac = 0.5;
-                    this.pan_y_frac = 0.5;
-                    let msg = match mode {
-                        FitMode::Fit => "缩放：适应窗口",
-                        FitMode::Actual => "缩放：1:1 原始像素（移动鼠标自动漫游）",
-                    };
-                    this.show_stage_toast(false, msg, cx);
-                });
-            },
-        );
-
-        let view_row = div()
+        let mode_row = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(8.0))
-            .child(fit_bar)
-            .child(zr_button(
-                "cc-fs",
-                &theme,
-                BtnKind::Secondary,
-                BtnSize::Compact,
-                Some(IconName::Maximize2),
-                "全屏",
-                cx.listener(|_this, _ev, window, _cx| {
-                    window.toggle_fullscreen();
-                }),
-            ))
+            .child(m_bar)
             .child(zr_button(
                 "cc-refresh",
                 &theme,
@@ -913,29 +766,9 @@ impl ZireaelApp {
         }
 
         body = body
-            .child(cc_section(&theme, "清晰度", q_bar))
-            .child(cc_section(&theme, "传输模式", m_bar))
-            .child(cc_section(&theme, "画面与视图", view_row))
+            .child(cc_section(&theme, "传输模式", mode_row))
             .child(cc_section(&theme, "零 SSH 远程终端", term_box))
             .child(cc_section(&theme, "加密端口转发 (-L)", pf_box));
-
-        let footer = div()
-            .flex()
-            .items_center()
-            .justify_end()
-            .w_full()
-            .child(zr_button(
-                "cc-disconnect",
-                &theme,
-                BtnKind::DangerSoft,
-                BtnSize::Compact,
-                Some(IconName::PowerOff),
-                "断开连接",
-                cx.listener(|this, _ev, window, cx| {
-                    this.stop_viewer(window);
-                    cx.notify();
-                }),
-            ));
 
         let card = div()
             .id("cc-popover-card")
@@ -961,9 +794,7 @@ impl ZireaelApp {
             .on_scroll(|_ev, _w, cx| cx.stop_propagation())
             .child(header)
             .child(Divider::new())
-            .child(body)
-            .child(Divider::new())
-            .child(footer);
+            .child(body);
 
         // Bounded absolute overlay anchor: guarantees popover never overflows window height.
         div()

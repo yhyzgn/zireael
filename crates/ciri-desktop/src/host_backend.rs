@@ -384,13 +384,14 @@ mod platform {
         }
 
         pub async fn move_pointer_absolute(&mut self, stream_node_id: u32, x: f64, y: f64) {
-            let (ox, oy, max_w, max_h) = self
+            let (desc_idx, ox, oy, max_w, max_h) = self
                 .descriptors
                 .iter()
                 .find(|d| d.node_id == stream_node_id)
                 .or_else(|| self.descriptors.first())
-                .map_or((0, 0, i32::MAX, i32::MAX), |d| {
+                .map_or((0usize, 0, 0, i32::MAX, i32::MAX), |d| {
                     (
+                        d.index as usize,
                         d.pos_x,
                         d.pos_y,
                         d.width.saturating_sub(1) as i32,
@@ -399,6 +400,7 @@ mod platform {
                 });
             let lx = (x.round() as i32).clamp(0, max_w.max(0));
             let ly = (y.round() as i32).clamp(0, max_h.max(0));
+            self.capture.set_cursor_pos(desc_idx, lx, ly);
             self.input.send(InputOp::MoveAbs(ox + lx, oy + ly));
         }
 

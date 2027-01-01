@@ -1271,6 +1271,7 @@ async fn run_host_session_loop(
                         | SessionMessage::FilePullReq { .. }
                         | SessionMessage::ClipboardFileBatchCommit { .. }),
                     ) => {
+                        let is_clip_write = matches!(msg, SessionMessage::ClipboardText { .. });
                         handle_host_aux_message(
                             msg,
                             &mut ch,
@@ -1281,6 +1282,9 @@ async fn run_host_session_loop(
                             &mut host_file_tracker,
                         )
                         .await?;
+                        if is_clip_write {
+                            while host_clip_rx.try_recv().is_ok() {}
+                        }
                     }
                     Ok(SessionMessage::ClipboardFilePull { offer_id }) if can_file_download => {
                         if let Some((oid, plan)) = pending_host_offer.take() {

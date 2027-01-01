@@ -26,7 +26,8 @@ use crate::storage::{
 };
 use crate::transfer::{
     decompress_zstd_chunk, read_system_clipboard_blocking, record_in_cas,
-    send_file_stream_with_progress, ClipboardSyncTracker, IncomingFileTransfer,
+    send_file_stream_with_progress, write_system_clipboard_blocking, ClipboardSyncTracker,
+    IncomingFileTransfer,
 };
 
 use super::{
@@ -760,6 +761,14 @@ pub(super) async fn run_controller(
                     }
                     SessionMessage::ClipboardText { text } => {
                         ctrl_clip_tracker.record_remote(&text);
+                        let write_copy = text.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            write_system_clipboard_blocking(&write_copy)
+                        })
+                        .await;
+                        // Discard any stale local clipboard polls captured before we wrote the new
+                        // remote text so they cannot echo the previous clipboard value back.
+                        while clip_ev_rx.try_recv().is_ok() {}
                         push_notice(&mailbox, &wake_tx, SessionNotice::RemoteClipboard(text));
                     }
                     SessionMessage::FileListResp {

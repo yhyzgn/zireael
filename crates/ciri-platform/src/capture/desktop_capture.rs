@@ -66,6 +66,7 @@ struct StreamSlot {
 pub struct MultiDesktopCapture {
     stop: Arc<AtomicBool>,
     active_idx: Arc<AtomicUsize>,
+    cursor_pos: Arc<Mutex<Option<(usize, i32, i32)>>>,
     slots: Vec<Arc<Mutex<StreamSlot>>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -81,18 +82,22 @@ impl MultiDesktopCapture {
         }
         let stop = Arc::new(AtomicBool::new(false));
         let active_idx = Arc::new(AtomicUsize::new(initial_active.min(monitor_count - 1)));
+        let cursor_pos = Arc::new(Mutex::new(None));
         let slots: Vec<Arc<Mutex<StreamSlot>>> = (0..monitor_count)
             .map(|_| Arc::new(Mutex::new(StreamSlot::default())))
             .collect();
 
         let stop_bg = Arc::clone(&stop);
         let active_bg = Arc::clone(&active_idx);
+        let cursor_bg = Arc::clone(&cursor_pos);
         let slots_bg: Vec<Arc<Mutex<StreamSlot>>> = slots.iter().map(Arc::clone).collect();
 
         let thread = std::thread::Builder::new()
             .name("zr-desktop-cap".into())
             .spawn(move || {
-                if let Err(err) = run_capture_loop(&stop_bg, &active_bg, &slots_bg, on_frame) {
+                if let Err(err) =
+                    run_capture_loop(&stop_bg, &active_bg, &cursor_bg, &slots_bg, on_frame)
+                {
                     let msg = err.to_string();
                     for s in &slots_bg {
                         if let Ok(mut g) = s.lock() {
@@ -113,6 +118,7 @@ impl MultiDesktopCapture {
         Ok(Self {
             stop,
             active_idx,
+            cursor_pos,
             slots,
             thread: Some(thread),
         })
@@ -121,6 +127,12 @@ impl MultiDesktopCapture {
     pub fn set_active(&self, index: usize) {
         if index < self.slots.len() {
             self.active_idx.store(index, Ordering::Relaxed);
+        }
+    }
+
+    pub fn set_cursor_pos(&self, monitor_idx: usize, x: i32, y: i32) {
+        if let Ok(mut g) = self.cursor_pos.lock() {
+            *g = Some((monitor_idx, x, y));
         }
     }
 
@@ -176,6 +188,7 @@ impl Drop for MultiDesktopCapture {
 fn run_capture_loop(
     stop: &Arc<AtomicBool>,
     active_idx: &Arc<AtomicUsize>,
+    cursor_pos: &Arc<Mutex<Option<(usize, i32, i32)>>>,
     slots: &[Arc<Mutex<StreamSlot>>],
     on_frame: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> Result<(), CaptureError> {
@@ -195,6 +208,7 @@ fn run_capture_loop(
     let mut last_idx: usize = usize::MAX;
     let mut prev_rgba_sig: Option<(u32, u32, u64)> = None;
     let mut prev_rgba_buf: Vec<u8> = Vec::new();
+    let mut prev_cursor: Option<(usize, i32, i32)> = None;
     let mut idle_ticks: u32 = 0;
     let mut buf_pool: Vec<Arc<Vec<u8>>> = Vec::with_capacity(4);
     let mut consecutive_errors: u32 = 0;
@@ -206,8 +220,12 @@ fn run_capture_loop(
             last_idx = idx;
             prev_rgba_sig = None;
             prev_rgba_buf.clear();
+            prev_cursor = None;
             idle_ticks = 0;
         }
+
+        let cur_cursor = cursor_pos.lock().ok().and_then(|g| *g);
+        let cursor_moved = cur_cursor != prev_cursor;
 
         match monitors[idx].capture_image() {
             Ok(rgba_img) => {
@@ -216,13 +234,16 @@ fn run_capture_loop(
                 let height = rgba_img.height();
                 let raw = rgba_img.as_raw();
                 let fast_sig = (width, height, fast_sampled_hash(raw));
-                let unchanged = prev_rgba_sig == Some(fast_sig) && prev_rgba_buf.as_slice() == raw;
+                let unchanged = !cursor_moved
+                    && prev_rgba_sig == Some(fast_sig)
+                    && prev_rgba_buf.as_slice() == raw;
 
                 if unchanged {
                     idle_ticks = idle_ticks.saturating_add(1);
                 } else {
                     idle_ticks = 0;
                     prev_rgba_sig = Some(fast_sig);
+                    prev_cursor = cur_cursor;
                     prev_rgba_buf.clear();
                     prev_rgba_buf.extend_from_slice(raw);
 
@@ -233,7 +254,7 @@ fn run_capture_loop(
                         .map(|pos| buf_pool.swap_remove(pos))
                         .unwrap_or_else(|| Arc::new(Vec::new()));
                     let convert_ok = if let Some(rgb_vec) = Arc::get_mut(&mut recycled) {
-                        normalize_to_rgb24_into(
+                        let ok = normalize_to_rgb24_into(
                             raw,
                             PixelFormat::Rgba,
                             width,
@@ -241,7 +262,15 @@ fn run_capture_loop(
                             stride,
                             rgb_vec,
                         )
-                        .is_ok()
+                        .is_ok();
+                        if ok {
+                            if let Some((c_idx, cx, cy)) = cur_cursor {
+                                if c_idx == idx {
+                                    draw_arrow_cursor_rgb24(rgb_vec, width, height, cx, cy);
+                                }
+                            }
+                        }
+                        ok
                     } else {
                         false
                     };
@@ -334,4 +363,53 @@ fn fast_sampled_hash(bytes: &[u8]) -> u64 {
         i += step;
     }
     hash ^ (bytes.len() as u64)
+}
+
+/// Composites a crisp 12x18 white-with-black-outline pointer arrow into `rgb24` at `(cx, cy)`
+/// so Windows/macOS `xcap` captures always display the remote host cursor cleanly.
+fn draw_arrow_cursor_rgb24(rgb24: &mut [u8], width: u32, height: u32, cx: i32, cy: i32) {
+    const ARROW: [&[u8]; 18] = [
+        b"#           ",
+        b"##          ",
+        b"#.#         ",
+        b"#..#        ",
+        b"#...#       ",
+        b"#....#      ",
+        b"#.....#     ",
+        b"#......#    ",
+        b"#.......#   ",
+        b"#........#  ",
+        b"#.........# ",
+        b"#......#####",
+        b"#...#..#    ",
+        b"#..# #..#   ",
+        b"#.#  #..#   ",
+        b"##    #..#  ",
+        b"#     #..#  ",
+        b"       ##   ",
+    ];
+    let w = width as i32;
+    let h = height as i32;
+    for (dy, row) in ARROW.iter().enumerate() {
+        let py = cy + dy as i32;
+        if py < 0 || py >= h {
+            continue;
+        }
+        for (dx, &px_ch) in row.iter().enumerate() {
+            if px_ch == b' ' {
+                continue;
+            }
+            let px = cx + dx as i32;
+            if px < 0 || px >= w {
+                continue;
+            }
+            let off = ((py as usize) * (width as usize) + (px as usize)) * 3;
+            if off + 2 < rgb24.len() {
+                let color = if px_ch == b'#' { 16u8 } else { 255u8 };
+                rgb24[off] = color;
+                rgb24[off + 1] = color;
+                rgb24[off + 2] = color;
+            }
+        }
+    }
 }

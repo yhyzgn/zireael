@@ -17,6 +17,11 @@ const WM_KEYDOWN: usize = 0x0100;
 const WM_KEYUP: usize = 0x0101;
 const WM_SYSKEYDOWN: usize = 0x0104;
 const WM_SYSKEYUP: usize = 0x0105;
+const WM_SETICON: u32 = 0x0080;
+const ICON_SMALL: usize = 0;
+const ICON_BIG: usize = 1;
+const IMAGE_ICON: u32 = 1;
+const LR_DEFAULTCOLOR: u32 = 0x0000;
 const PM_REMOVE: u32 = 0x0001;
 
 const VK_TAB: u32 = 0x09;
@@ -90,11 +95,21 @@ extern "system" {
     fn GetWindowThreadProcessId(hwnd: *mut c_void, lpdw_process_id: *mut u32) -> u32;
     fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
     fn ShowCursor(b_show: i32) -> i32;
+    fn LoadImageW(
+        hinst: *mut c_void,
+        name: *const u16,
+        img_type: u32,
+        cx: i32,
+        cy: i32,
+        fu_load: u32,
+    ) -> *mut c_void;
+    fn SendMessageW(hwnd: *mut c_void, msg: u32, w_param: usize, l_param: isize) -> isize;
 }
 
 #[link(name = "kernel32")]
 extern "system" {
     fn GetCurrentThreadId() -> u32;
+    fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
 }
 
 enum GrabCmd {
@@ -235,6 +250,9 @@ impl WaylandInputGrabber {
             _ => return Err(GrabError::NotSupported),
         };
 
+        // Apply embedded executable icon (resource ID 1) to the Win32 window titlebar & taskbar.
+        apply_win32_window_icon(hwnd_usize);
+
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("zr-win32-grab".into())
@@ -266,6 +284,25 @@ impl Drop for WaylandInputGrabber {
         let _ = self.cmd_tx.send(GrabCmd::Shutdown);
         if let Some(handle) = self.worker.take() {
             let _ = handle.join();
+        }
+    }
+}
+
+fn apply_win32_window_icon(hwnd_usize: usize) {
+    unsafe {
+        let hwnd = hwnd_usize as *mut c_void;
+        let hinst = GetModuleHandleW(ptr::null());
+        if hinst.is_null() {
+            return;
+        }
+        let res_id = 1usize as *const u16;
+        let icon_sm = LoadImageW(hinst, res_id, IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+        if !icon_sm.is_null() {
+            let _ = SendMessageW(hwnd, WM_SETICON, ICON_SMALL, icon_sm as isize);
+        }
+        let icon_big = LoadImageW(hinst, res_id, IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
+        if !icon_big.is_null() {
+            let _ = SendMessageW(hwnd, WM_SETICON, ICON_BIG, icon_big as isize);
         }
     }
 }
