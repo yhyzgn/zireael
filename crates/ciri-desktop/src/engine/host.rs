@@ -1009,7 +1009,6 @@ async fn run_host_session_loop(
     let mut h264_encoder = H264Encoder::default();
     let mut media_mode = MediaMode::Auto;
     let mut last_was_motion = false;
-    let mut last_motion_at: Option<Instant> = None;
     let mut last_motion_frame: Option<ciri_platform::capture::LiveFrame> = None;
     let mut force_settle = false;
     let mut epoch: u64 = 1;
@@ -1161,7 +1160,6 @@ async fn run_host_session_loop(
                         #[cfg(feature = "h264")]
                         h264_encoder.reset();
                         last_was_motion = false;
-                        last_motion_at = None;
                         last_motion_frame = None;
                         force_settle = true;
                         epoch += 1;
@@ -1177,7 +1175,6 @@ async fn run_host_session_loop(
                             MediaMode::Exact => {
                                 exact_encoder.reset_baseline();
                                 last_was_motion = false;
-                                last_motion_at = None;
                                 last_motion_frame = None;
                                 force_settle = false;
                                 epoch += 1;
@@ -1191,7 +1188,6 @@ async fn run_host_session_loop(
                                 #[cfg(feature = "h264")]
                                 h264_encoder.request_keyframe();
                                 last_was_motion = true;
-                                last_motion_at = Some(Instant::now());
                                 force_settle = false;
                             }
                         }
@@ -1204,7 +1200,6 @@ async fn run_host_session_loop(
                         let _ = max_edge;
                         if media_mode != MediaMode::Exact {
                             last_was_motion = true;
-                            last_motion_at = Some(Instant::now());
                         }
                         in_flight_frames = 0;
                         force_send_last_good = true;
@@ -1221,7 +1216,6 @@ async fn run_host_session_loop(
                             #[cfg(feature = "h264")]
                             h264_encoder.reset();
                             last_was_motion = false;
-                            last_motion_at = None;
                             last_motion_frame = None;
                             force_settle = false;
                             epoch += 1;
@@ -1431,13 +1425,7 @@ async fn run_host_session_loop(
                     };
                     force_send_last_good = false;
                     f
-                } else if last_was_motion
-                    && in_flight_frames == 0
-                    && (force_settle
-                        || (media_mode == MediaMode::Auto
-                            && last_motion_at
-                                .is_some_and(|t| t.elapsed() >= Duration::from_millis(1500))))
-                {
+                } else if last_was_motion && in_flight_frames == 0 && force_settle {
                     let Some(f) = last_motion_frame.take() else {
                         last_was_motion = false;
                         force_settle = false;
@@ -1493,7 +1481,6 @@ async fn run_host_session_loop(
                         break;
                     }
                     last_was_motion = true;
-                    last_motion_at = Some(Instant::now());
                     last_motion_frame = Some(captured);
                     in_flight_frames = in_flight_frames.saturating_add(1);
                     last_frame_sent_at = Instant::now();
@@ -1536,7 +1523,6 @@ async fn run_host_session_loop(
                     break;
                 }
                 last_was_motion = false;
-                last_motion_at = None;
                 last_motion_frame = None;
                 in_flight_frames = in_flight_frames.saturating_add(1);
                 last_frame_sent_at = Instant::now();

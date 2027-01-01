@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use xcap::Monitor;
+use xcap::{FrameBufferPool, FrameReceiver, Monitor, VideoRecorder, VideoRecorderOptions};
 
 use super::frame::{normalize_to_rgb24_into, now_epoch_ms, CaptureError, LiveFrame, PixelFormat};
 
@@ -201,105 +201,198 @@ fn run_capture_loop(
         return Err(CaptureError::Desktop("no active monitors available".into()));
     }
 
-    let active_interval = Duration::from_millis(16);
-    let warm_idle_interval = Duration::from_millis(33);
-    let deep_idle_interval = Duration::from_millis(60);
     let mut seq: u64 = 0;
     let mut last_idx: usize = usize::MAX;
-    let mut prev_rgba_sig: Option<(u32, u32, u64)> = None;
     let mut prev_cursor: Option<(usize, i32, i32)> = None;
-    let mut idle_ticks: u32 = 0;
+    let mut last_raw_rgba: Vec<u8> = Vec::new();
+    let mut last_dims: (u32, u32) = (0, 0);
     let mut buf_pool: Vec<Arc<Vec<u8>>> = Vec::with_capacity(4);
-    let mut consecutive_errors: u32 = 0;
+    let frame_pool = FrameBufferPool::new(4);
+
+    // Persistent DXGI Desktop Duplication (Windows) / ScreenCaptureKit (macOS) recorder for
+    // 60+ FPS, ~1-2ms capture latency (vs ~65ms GDI BitBlt in `capture_image()`).
+    let mut active_recorder: Option<(VideoRecorder, FrameReceiver)> = None;
+
+    let publish_rgba = |raw: &[u8],
+                        width: u32,
+                        height: u32,
+                        idx: usize,
+                        cur_cursor: Option<(usize, i32, i32)>,
+                        seq: &mut u64,
+                        buf_pool: &mut Vec<Arc<Vec<u8>>>| {
+        let stride = width.saturating_mul(4);
+        let mut recycled = buf_pool
+            .iter()
+            .position(|b| Arc::strong_count(b) == 1)
+            .map(|pos| buf_pool.swap_remove(pos))
+            .unwrap_or_else(|| Arc::new(Vec::new()));
+        let convert_ok = if let Some(rgb_vec) = Arc::get_mut(&mut recycled) {
+            let ok = normalize_to_rgb24_into(
+                raw,
+                PixelFormat::Rgba,
+                width,
+                height,
+                stride,
+                rgb_vec,
+            )
+            .is_ok();
+            if ok {
+                if let Some((c_idx, cx, cy)) = cur_cursor {
+                    if c_idx == idx {
+                        draw_arrow_cursor_rgb24(rgb_vec, width, height, cx, cy);
+                    }
+                }
+            }
+            ok
+        } else {
+            false
+        };
+        if convert_ok {
+            *seq = seq.saturating_add(1);
+            let rgb_arc = Arc::clone(&recycled);
+            let frame = LiveFrame {
+                seq: *seq,
+                captured_at_ms: now_epoch_ms(),
+                format: PixelFormat::Rgba,
+                width,
+                height,
+                rgb24: rgb_arc,
+            };
+            if let Some(slot) = slots.get(idx) {
+                if let Ok(mut g) = slot.lock() {
+                    g.last_good = Some(frame.clone());
+                    g.latest = Some(frame);
+                }
+            }
+            if let Some(cb) = &on_frame {
+                cb();
+            }
+        }
+        if buf_pool.len() < 4 {
+            buf_pool.push(recycled);
+        }
+    };
+
+    let mut consecutive_fallback_errors: u32 = 0;
 
     while !stop.load(Ordering::Relaxed) {
-        let tick_start = Instant::now();
         let idx = active_idx.load(Ordering::Relaxed).min(monitors.len() - 1);
         if idx != last_idx {
+            if let Some((rec, _)) = active_recorder.take() {
+                let _ = rec.stop();
+            }
             last_idx = idx;
-            prev_rgba_sig = None;
             prev_cursor = None;
-            idle_ticks = 0;
+            last_raw_rgba.clear();
+            last_dims = (0, 0);
+
+            let opts = VideoRecorderOptions::default().buffer_pool(frame_pool.clone());
+            if let Ok((rec, rx)) = monitors[idx].video_recorder_with_native_fps(opts) {
+                if rec.start().is_ok() {
+                    active_recorder = Some((rec, rx));
+                }
+            }
+            // Grab one immediate initial frame so the controller sees the desktop instantly
+            // even if the screen is completely static before the first DXGI update arrives.
+            if let Ok(rgba_img) = monitors[idx].capture_image() {
+                let w = rgba_img.width();
+                let h = rgba_img.height();
+                let raw = rgba_img.into_raw();
+                let cur_cursor = cursor_pos.lock().ok().and_then(|g| *g);
+                prev_cursor = cur_cursor;
+                publish_rgba(&raw, w, h, idx, cur_cursor, &mut seq, &mut buf_pool);
+                last_raw_rgba = raw;
+                last_dims = (w, h);
+            }
         }
 
         let cur_cursor = cursor_pos.lock().ok().and_then(|g| *g);
         let cursor_moved = cur_cursor != prev_cursor;
 
+        if let Some((_, ref rx)) = active_recorder {
+            match rx.recv_timeout(Duration::from_millis(12)) {
+                Ok(mut latest) => {
+                    // Drain any older queued frames so we always encode the freshest frame
+                    // with zero capture queue buildup.
+                    while let Ok(newer) = rx.try_recv() {
+                        frame_pool.recycle(latest.raw);
+                        latest = newer;
+                    }
+                    if !latest.raw.is_empty() && latest.width > 0 && latest.height > 0 {
+                        prev_cursor = cur_cursor;
+                        publish_rgba(
+                            &latest.raw,
+                            latest.width,
+                            latest.height,
+                            idx,
+                            cur_cursor,
+                            &mut seq,
+                            &mut buf_pool,
+                        );
+                        last_raw_rgba.clear();
+                        last_raw_rgba.extend_from_slice(&latest.raw);
+                        last_dims = (latest.width, latest.height);
+                    }
+                    frame_pool.recycle(latest.raw);
+                    continue;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    // Screen is static, but if the remote cursor moved, re-composite it onto
+                    // the cached RGBA frame immediately for 60+ FPS cursor responsiveness.
+                    if cursor_moved && !last_raw_rgba.is_empty() && last_dims.0 > 0 {
+                        prev_cursor = cur_cursor;
+                        publish_rgba(
+                            &last_raw_rgba,
+                            last_dims.0,
+                            last_dims.1,
+                            idx,
+                            cur_cursor,
+                            &mut seq,
+                            &mut buf_pool,
+                        );
+                    }
+                    continue;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    if let Some((rec, _)) = active_recorder.take() {
+                        let _ = rec.stop();
+                    }
+                    // Fall through to fallback / re-init on next tick.
+                }
+            }
+        }
+
+        // Fallback path (e.g. if DXGI recorder disconnected during UAC/lock-screen switch).
+        let tick_start = Instant::now();
         match monitors[idx].capture_image() {
             Ok(rgba_img) => {
-                consecutive_errors = 0;
+                consecutive_fallback_errors = 0;
                 let width = rgba_img.width();
                 let height = rgba_img.height();
-                let raw = rgba_img.as_raw();
-                let fast_sig = (width, height, fast_sampled_hash(raw));
-                let unchanged = !cursor_moved && prev_rgba_sig == Some(fast_sig);
-
-                if unchanged {
-                    idle_ticks = idle_ticks.saturating_add(1);
+                let raw = rgba_img.into_raw();
+                let fast_sig = fast_sampled_hash(&raw);
+                let prev_sig = if !last_raw_rgba.is_empty() {
+                    Some(fast_sampled_hash(&last_raw_rgba))
                 } else {
-                    idle_ticks = 0;
-                    prev_rgba_sig = Some(fast_sig);
+                    None
+                };
+                if cursor_moved || prev_sig != Some(fast_sig) || last_dims != (width, height) {
                     prev_cursor = cur_cursor;
-
-                    let stride = width.saturating_mul(4);
-                    let mut recycled = buf_pool
-                        .iter()
-                        .position(|b| Arc::strong_count(b) == 1)
-                        .map(|pos| buf_pool.swap_remove(pos))
-                        .unwrap_or_else(|| Arc::new(Vec::new()));
-                    let convert_ok = if let Some(rgb_vec) = Arc::get_mut(&mut recycled) {
-                        let ok = normalize_to_rgb24_into(
-                            raw,
-                            PixelFormat::Rgba,
-                            width,
-                            height,
-                            stride,
-                            rgb_vec,
-                        )
-                        .is_ok();
-                        if ok {
-                            if let Some((c_idx, cx, cy)) = cur_cursor {
-                                if c_idx == idx {
-                                    draw_arrow_cursor_rgb24(rgb_vec, width, height, cx, cy);
-                                }
-                            }
-                        }
-                        ok
-                    } else {
-                        false
-                    };
-                    if convert_ok {
-                        seq = seq.saturating_add(1);
-                        let rgb_arc = Arc::clone(&recycled);
-                        let frame = LiveFrame {
-                            seq,
-                            captured_at_ms: now_epoch_ms(),
-                            format: PixelFormat::Rgba,
-                            width,
-                            height,
-                            rgb24: rgb_arc,
-                        };
-                        if let Some(slot) = slots.get(idx) {
-                            if let Ok(mut g) = slot.lock() {
-                                g.last_good = Some(frame.clone());
-                                g.latest = Some(frame);
-                            }
-                        }
-                        if let Some(cb) = &on_frame {
-                            cb();
-                        }
-                    }
-                    if buf_pool.len() < 4 {
-                        buf_pool.push(recycled);
+                    publish_rgba(&raw, width, height, idx, cur_cursor, &mut seq, &mut buf_pool);
+                    last_raw_rgba = raw;
+                    last_dims = (width, height);
+                }
+                // Periodically retry upgrading back to persistent DXGI/ScreenCaptureKit.
+                let opts = VideoRecorderOptions::default().buffer_pool(frame_pool.clone());
+                if let Ok((rec, rx)) = monitors[idx].video_recorder_with_native_fps(opts) {
+                    if rec.start().is_ok() {
+                        active_recorder = Some((rec, rx));
                     }
                 }
             }
-            Err(_err) => {
-                consecutive_errors = consecutive_errors.saturating_add(1);
-                if consecutive_errors >= 15 {
-                    // Re-enumerate monitors in case of display hot-plug, resolution change,
-                    // lock screen, or Windows UAC desktop switch; keep retrying instead of
-                    // dropping the remote session.
+            Err(_) => {
+                consecutive_fallback_errors = consecutive_fallback_errors.saturating_add(1);
+                if consecutive_fallback_errors >= 15 {
                     if let Ok(refreshed) = Monitor::all() {
                         let valid: Vec<Monitor> = refreshed
                             .into_iter()
@@ -307,7 +400,8 @@ fn run_capture_loop(
                             .collect();
                         if !valid.is_empty() {
                             monitors = valid;
-                            consecutive_errors = 0;
+                            consecutive_fallback_errors = 0;
+                            last_idx = usize::MAX;
                         }
                     }
                     std::thread::sleep(Duration::from_millis(200));
@@ -318,19 +412,15 @@ fn run_capture_loop(
             }
         }
 
-        let target_interval = if idle_ticks >= 60 {
-            deep_idle_interval
-        } else if idle_ticks >= 15 {
-            warm_idle_interval
-        } else {
-            active_interval
-        };
         let elapsed = tick_start.elapsed();
-        if elapsed < target_interval {
-            std::thread::sleep(target_interval - elapsed);
+        if elapsed < Duration::from_millis(16) {
+            std::thread::sleep(Duration::from_millis(16) - elapsed);
         }
     }
 
+    if let Some((rec, _)) = active_recorder.take() {
+        let _ = rec.stop();
+    }
     Ok(())
 }
 
