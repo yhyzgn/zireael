@@ -540,83 +540,6 @@ pub(super) async fn run_controller(
                             },
                         );
                     }
-                    EngineCommand::ListRemoteFiles(rel_path) => {
-                        let _ = send_msg(&mut ch, &SessionMessage::FileListReq { rel_path }).await;
-                    }
-                    EngineCommand::UploadFile {
-                        local_path,
-                        remote_rel_path,
-                    } => {
-                        let tid = next_transfer_id;
-                        next_transfer_id = next_transfer_id.saturating_add(1);
-                        file_cancel.store(false, std::sync::atomic::Ordering::SeqCst);
-                        let fname = local_path
-                            .file_name()
-                            .map_or_else(|| remote_rel_path.clone(), |n| n.to_string_lossy().into_owned());
-                        let prog_mb = mailbox.clone();
-                        let prog_wk = wake_tx.clone();
-                        if let Err(err) = send_file_stream_with_progress(
-                            &mut ch,
-                            tid,
-                            &local_path,
-                            remote_rel_path,
-                            &file_cancel,
-                            |sent, total, bps| {
-                                push_notice(
-                                    &prog_mb,
-                                    &prog_wk,
-                                    SessionNotice::FileTransferProgress {
-                                        file_name: fname.clone(),
-                                        is_upload: true,
-                                        transferred_bytes: sent,
-                                        total_bytes: total,
-                                        bytes_per_sec: bps,
-                                    },
-                                );
-                            },
-                        )
-                        .await
-                        {
-                            push_notice(
-                                &mailbox,
-                                &wake_tx,
-                                SessionNotice::FileTransferStatus {
-                                    ok: false,
-                                    message: format!("上传中断: {err}"),
-                                },
-                            );
-                        }
-                    }
-                    EngineCommand::DownloadFile {
-                        remote_rel_path,
-                        local_dest,
-                    } => {
-                        file_cancel.store(false, std::sync::atomic::Ordering::SeqCst);
-                        pending_download_dest = Some(local_dest);
-                        let _ = send_msg(
-                            &mut ch,
-                            &SessionMessage::FilePullReq {
-                                rel_path: remote_rel_path,
-                            },
-                        )
-                        .await;
-                    }
-                    EngineCommand::CancelFileTransfer => {
-                        file_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-                        if let Some(inc) = active_download.take() {
-                            inc.cleanup();
-                            download_started = None;
-                            download_last_report = None;
-                            push_notice(
-                                &mailbox,
-                                &wake_tx,
-                                SessionNotice::FileTransferStatus {
-                                    ok: false,
-                                    message: "下载已取消".into(),
-                                },
-                            );
-                        }
-                    }
                     _ => {}
                 }
             }
@@ -771,21 +694,7 @@ pub(super) async fn run_controller(
                         while clip_ev_rx.try_recv().is_ok() {}
                         push_notice(&mailbox, &wake_tx, SessionNotice::RemoteClipboard(text));
                     }
-                    SessionMessage::FileListResp {
-                        rel_path,
-                        entries,
-                        error,
-                    } => {
-                        push_notice(
-                            &mailbox,
-                            &wake_tx,
-                            SessionNotice::RemoteFileList {
-                                rel_path,
-                                entries,
-                                error,
-                            },
-                        );
-                    }
+                    SessionMessage::FileListResp { .. } => {}
                     SessionMessage::FileSendBegin {
                         transfer_id,
                         rel_path,

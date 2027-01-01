@@ -438,17 +438,12 @@ impl ZireaelApp {
                             .items_center()
                             .justify_between()
                             .gap(px(10.0))
-                            .child(zr_button(
-                                "home-btn-files",
-                                &theme,
-                                BtnKind::Secondary,
-                                BtnSize::Regular,
-                                Some(IconName::Folder),
-                                "仅传文件",
-                                cx.listener(|this, _ev, window, cx| {
-                                    this.connect_from_quick_form(true, window, cx);
-                                }),
-                            ))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.neutral.text_3)
+                                    .child("支持连接后直接 Ctrl+C / Ctrl+V 跨设备复制粘贴文字与文件"),
+                            )
                             .child(zr_button(
                                 "home-btn-connect",
                                 &theme,
@@ -457,7 +452,7 @@ impl ZireaelApp {
                                 Some(IconName::Play),
                                 "远程控制",
                                 cx.listener(|this, _ev, window, cx| {
-                                    this.connect_from_quick_form(false, window, cx);
+                                    this.connect_from_quick_form(window, cx);
                                 }),
                             )),
                     ),

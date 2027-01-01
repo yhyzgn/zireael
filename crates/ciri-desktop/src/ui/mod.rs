@@ -1,5 +1,4 @@
 mod devices;
-mod files;
 mod home;
 mod settings;
 mod sidebar;
@@ -19,7 +18,7 @@ use gpui::{
     SharedString, Window, prelude::*, px,
 };
 use ciri_access::{format_device_id, generate_temp_password, normalize_device_id};
-use ciri_media::{FileEntryMeta, MediaMode, StreamDescriptor};
+use ciri_media::{MediaMode, StreamDescriptor};
 use ciri_wayland_grab::{GrabCapabilities, GrabEvent, WaylandInputGrabber};
 use liora_components::{
     Checkbox, Input, PortalLayer, Shell, StatusBar, StatusBarItem, Switch, render_image_preview,
@@ -32,8 +31,7 @@ use tokio::runtime::Handle as TokioHandle;
 use crate::diagnostics::{log_error, log_info, log_trace, log_warn, set_trace_enabled};
 use crate::engine::{
     ActiveSessionHandle, ConnectTarget, EngineCommand, FrameCodec, HostAuthState, HostServiceEvent,
-    LanHostHandle, PresentedFrame, SessionMailbox, SessionNotice, start_file_only_session,
-    start_lan_host, start_session,
+    LanHostHandle, PresentedFrame, SessionMailbox, SessionNotice, start_lan_host, start_session,
 };
 use crate::storage::{
     AppSettings, ConnectionProfile, HostStatusSnapshot, collect_host_status,
@@ -41,14 +39,13 @@ use crate::storage::{
     query_devices_online, run_server_diagnostics,
     save_device_profile,
 };
-use crate::transfer::{HostPolicyToggles, default_local_transfer_dir};
+use crate::transfer::HostPolicyToggles;
 use crate::viewport::{FitMode, ModifierState, RectF, map_pointer_in_viewport};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NavPage {
     Remote,
     Devices,
-    Files,
     Settings,
 }
 
@@ -116,15 +113,6 @@ impl QualityPreset {
     }
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct FileTransferProgressState {
-    pub file_name: String,
-    pub is_upload: bool,
-    pub transferred_bytes: u64,
-    pub total_bytes: u64,
-    pub bytes_per_sec: u64,
-}
-
 #[derive(PartialEq, Eq)]
 enum ScreenMode {
     Shell,
@@ -134,7 +122,6 @@ enum ScreenMode {
 #[derive(Clone)]
 pub(super) struct AuthModalState {
     pub profile: ConnectionProfile,
-    pub file_only: bool,
     pub error_hint: Option<String>,
 }
 
@@ -220,15 +207,6 @@ pub struct ZireaelApp {
     pub(super) lan_host_status: Option<String>,
     host_event_tx: async_channel::Sender<HostServiceEvent>,
     host_last_status: Arc<Mutex<Option<String>>>,
-
-    // Dedicated file transfer session
-    pub(super) file_session: Option<ActiveSessionHandle>,
-    file_mailbox: Arc<Mutex<SessionMailbox>>,
-    pub(super) local_file_dir: PathBuf,
-    pub(super) local_files: Vec<FileEntryMeta>,
-    pub(super) remote_rel_path: String,
-    pub(super) remote_files: Vec<FileEntryMeta>,
-    pub(super) file_transfer_progress: Option<FileTransferProgressState>,
 
     // Active remote viewer session
     pub(super) session: Option<ActiveSessionHandle>,
@@ -372,7 +350,7 @@ impl ZireaelApp {
                     let weak = weak_enter_target.clone();
                     window.defer(cx, move |window, cx| {
                         let _ = weak.update(cx, |this, cx| {
-                            this.connect_from_quick_form(false, window, cx);
+                            this.connect_from_quick_form(window, cx);
                         });
                     });
                 })
@@ -388,7 +366,7 @@ impl ZireaelApp {
                     let weak = weak_enter_pw.clone();
                     window.defer(cx, move |window, cx| {
                         let _ = weak.update(cx, |this, cx| {
-                            this.connect_from_quick_form(false, window, cx);
+                            this.connect_from_quick_form(window, cx);
                         });
                     });
                 })
@@ -939,7 +917,6 @@ impl ZireaelApp {
             (grabber, grab_rx)
         };
         let mailbox = Arc::new(Mutex::new(SessionMailbox::default()));
-        let file_mailbox = Arc::new(Mutex::new(SessionMailbox::default()));
 
         cx.spawn(async move |this, cx| {
             while wake_rx.recv().await.is_ok() {
@@ -1106,13 +1083,6 @@ impl ZireaelApp {
             lan_host_status: initial_host_status,
             host_event_tx,
             host_last_status,
-            file_session: None,
-            file_mailbox,
-            local_file_dir: default_local_transfer_dir(),
-            local_files: Vec::new(),
-            remote_rel_path: String::new(),
-            remote_files: Vec::new(),
-            file_transfer_progress: None,
             session: None,
             last_target: None,
             viewer_disconnected: false,
@@ -1154,7 +1124,6 @@ impl ZireaelApp {
             last_pointer_sent: Instant::now(),
             timing_enabled: std::env::var_os("ZR_TIMING").is_some(),
         };
-        app.refresh_local_files();
         app.refresh_status(cx);
         app.start_presence_auto_refresh(cx);
         app
@@ -1610,7 +1579,6 @@ impl ZireaelApp {
 
     pub(super) fn connect_from_quick_form(
         &mut self,
-        file_only: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1675,12 +1643,7 @@ impl ZireaelApp {
         };
 
         self.pending_save_profile = Some((profile.clone(), self.quick_remember_password));
-        if file_only {
-            self.nav = NavPage::Files;
-            self.start_file_channel(ConnectTarget::Profile(profile), cx);
-        } else {
-            self.start_viewer(ConnectTarget::Profile(profile), window, cx);
-        }
+        self.start_viewer(ConnectTarget::Profile(profile), window, cx);
     }
 
     pub(super) fn export_server_config_to_clipboard(&mut self, cx: &mut Context<Self>) {
@@ -1942,7 +1905,6 @@ impl ZireaelApp {
     pub(super) fn open_auth_modal(
         &mut self,
         profile: ConnectionProfile,
-        file_only: bool,
         error_hint: Option<String>,
         cx: &mut Context<Self>,
     ) {
@@ -1950,7 +1912,6 @@ impl ZireaelApp {
             .update(cx, |inp, cx| inp.set_value("", cx));
         self.auth_modal = Some(AuthModalState {
             profile,
-            file_only,
             error_hint,
         });
         cx.notify();
@@ -1972,12 +1933,7 @@ impl ZireaelApp {
         prof.password = pw;
         self.pending_save_profile = Some((prof.clone(), self.auth_modal_remember_checked));
         self.auth_modal = None;
-        if state.file_only {
-            self.nav = NavPage::Files;
-            self.start_file_channel(ConnectTarget::Profile(prof), cx);
-        } else {
-            self.start_viewer(ConnectTarget::Profile(prof), window, cx);
-        }
+        self.start_viewer(ConnectTarget::Profile(prof), window, cx);
     }
 
     pub(super) fn start_viewer(
@@ -1988,7 +1944,7 @@ impl ZireaelApp {
     ) {
         if let ConnectTarget::Profile(ref prof) = target {
             if prof.password.trim().is_empty() {
-                self.open_auth_modal(prof.clone(), false, None, cx);
+                self.open_auth_modal(prof.clone(), None, cx);
                 return;
             }
         }
@@ -2098,35 +2054,6 @@ impl ZireaelApp {
             guard.notices.clear();
         }
         self.screen = ScreenMode::Shell;
-    }
-
-    pub(super) fn start_file_channel(&mut self, target: ConnectTarget, cx: &mut Context<Self>) {
-        self.stop_file_channel();
-        if let Ok(mut guard) = self.file_mailbox.lock() {
-            guard.notices.clear();
-        }
-        self.refresh_local_files();
-        self.remote_files.clear();
-        self.remote_rel_path.clear();
-        self.notify_info("正在连接文件通道...", cx);
-        let handle = start_file_only_session(
-            &self.tokio,
-            target,
-            self.settings.to_policy_toggles(),
-            self.settings.device_id.clone(),
-            self.settings.auto_lan_direct,
-            self.file_mailbox.clone(),
-            self.wake_tx.clone(),
-        );
-        self.file_session = Some(handle);
-        cx.notify();
-    }
-
-    pub(super) fn stop_file_channel(&mut self) {
-        if let Some(s) = self.file_session.take() {
-            s.stop();
-        }
-        self.remote_files.clear();
     }
 
     pub(super) fn toggle_remote_terminal(&mut self, cx: &mut Context<Self>) {
@@ -2531,6 +2458,27 @@ impl ZireaelApp {
                         cx,
                     );
                 }
+                SessionNotice::FileTransferProgress {
+                    file_name,
+                    is_upload,
+                    transferred_bytes,
+                    total_bytes,
+                    bytes_per_sec,
+                } => {
+                    let pct = if total_bytes > 0 {
+                        (transferred_bytes.saturating_mul(100) / total_bytes).min(100)
+                    } else {
+                        100
+                    };
+                    let speed_mb = bytes_per_sec as f64 / (1024.0 * 1024.0);
+                    let dir = if is_upload { "发送" } else { "接收" };
+                    let msg = if speed_mb >= 0.1 {
+                        format!("剪贴板{dir} {file_name} · {pct}% ({speed_mb:.1} MB/s)")
+                    } else {
+                        format!("剪贴板{dir} {file_name} · {pct}%")
+                    };
+                    self.show_stage_toast(false, msg, cx);
+                }
                 SessionNotice::FileTransferStatus { ok, message } => {
                     self.show_stage_toast(!ok, message, cx);
                 }
@@ -2562,8 +2510,6 @@ impl ZireaelApp {
                 SessionNotice::PortForwardStatus { ok, message } => {
                     self.show_stage_toast(!ok, message, cx);
                 }
-                SessionNotice::RemoteFileList { .. }
-                | SessionNotice::FileTransferProgress { .. } => {}
                 SessionNotice::Disconnected(reason) => {
                     self.pending_save_profile = None;
                     self.grab_requested = false;
@@ -2582,7 +2528,7 @@ impl ZireaelApp {
                             if let Some(ConnectTarget::Profile(mut prof)) = self.last_target.clone()
                             {
                                 prof.password.clear();
-                                self.open_auth_modal(prof, false, Some(reason.clone()), cx);
+                                self.open_auth_modal(prof, Some(reason.clone()), cx);
                             } else {
                                 self.notify_error(friendly, cx);
                             }
@@ -2606,67 +2552,6 @@ impl ZireaelApp {
                         self.viewer_banner = err;
                     }
                 }
-            }
-        }
-
-        let file_notices = match self.file_mailbox.lock() {
-            Ok(mut guard) => std::mem::take(&mut guard.notices),
-            Err(_) => Vec::new(),
-        };
-        for n in file_notices {
-            match n {
-                SessionNotice::Ready { peer_fp, .. } => {
-                    self.record_connected_device(&peer_fp, cx);
-                    self.notify_success("加密文件通道已连接", cx);
-                    if let Some(s) = &self.file_session {
-                        s.send(EngineCommand::ListRemoteFiles(self.remote_rel_path.clone()));
-                    }
-                }
-                SessionNotice::RemoteFileList {
-                    rel_path,
-                    entries,
-                    error,
-                } => {
-                    self.remote_rel_path = rel_path;
-                    self.remote_files = entries;
-                    if let Some(err) = error {
-                        self.notify_error(format!("读取远端目录失败: {err}"), cx);
-                    }
-                }
-                SessionNotice::FileTransferProgress {
-                    file_name,
-                    is_upload,
-                    transferred_bytes,
-                    total_bytes,
-                    bytes_per_sec,
-                } => {
-                    self.file_transfer_progress = Some(FileTransferProgressState {
-                        file_name,
-                        is_upload,
-                        transferred_bytes,
-                        total_bytes,
-                        bytes_per_sec,
-                    });
-                }
-                SessionNotice::FileTransferStatus { ok, message } => {
-                    self.file_transfer_progress = None;
-                    if ok {
-                        self.notify_success(message, cx);
-                        self.refresh_local_files();
-                        if let Some(s) = &self.file_session {
-                            s.send(EngineCommand::ListRemoteFiles(self.remote_rel_path.clone()));
-                        }
-                    } else {
-                        self.notify_error(message, cx);
-                    }
-                }
-                SessionNotice::Disconnected(reason) | SessionNotice::Error(reason) => {
-                    self.file_transfer_progress = None;
-                    self.pending_save_profile = None;
-                    self.notify_error(format!("文件通道断开: {reason}"), cx);
-                    self.file_session = None;
-                }
-                _ => {}
             }
         }
 
@@ -2766,7 +2651,6 @@ impl ZireaelApp {
         let body = match self.nav {
             NavPage::Remote => self.render_home(cx).into_any_element(),
             NavPage::Devices => self.render_devices(cx).into_any_element(),
-            NavPage::Files => self.render_files(cx).into_any_element(),
             NavPage::Settings => self.render_settings(cx).into_any_element(),
         };
 

@@ -240,7 +240,6 @@ impl ZireaelApp {
                     last_connected_ms: 0,
                     os_kind: peer_os.as_str().to_owned(),
                 };
-                let profile_file = profile_ctrl.clone();
                 let card = bento_card(&theme)
                     .id(("lan-card", idx))
                     .py(px(14.0))
@@ -308,23 +307,6 @@ impl ZireaelApp {
                                 cx.listener(move |this, _ev, window, cx| {
                                     this.connect_saved_device(
                                         profile_ctrl.clone(),
-                                        false,
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                            ))
-                            .child(zr_button(
-                                ("lan-file", idx),
-                                &theme,
-                                BtnKind::Secondary,
-                                BtnSize::Compact,
-                                Some(IconName::Folder),
-                                "传文件",
-                                cx.listener(move |this, _ev, window, cx| {
-                                    this.connect_saved_device(
-                                        profile_file.clone(),
-                                        true,
                                         window,
                                         cx,
                                     );
@@ -415,7 +397,6 @@ impl ZireaelApp {
             };
 
             let dev_conn = dev.clone();
-            let dev_file = dev.clone();
             let key_fav = key.clone();
             let key_del = key.clone();
             let dev_name_del = dev.name.clone();
@@ -498,18 +479,7 @@ impl ZireaelApp {
                             Some(IconName::Play),
                             "连接",
                             cx.listener(move |this, _ev, window, cx| {
-                                this.connect_saved_device(dev_conn.clone(), false, window, cx);
-                            }),
-                        ))
-                        .child(zr_button(
-                            ("dev-files", idx),
-                            &theme,
-                            BtnKind::Secondary,
-                            BtnSize::Compact,
-                            Some(IconName::Folder),
-                            "传文件",
-                            cx.listener(move |this, _ev, window, cx| {
-                                this.connect_saved_device(dev_file.clone(), true, window, cx);
+                                this.connect_saved_device(dev_conn.clone(), window, cx);
                             }),
                         ))
                         .child(zr_button(
@@ -580,7 +550,6 @@ impl ZireaelApp {
     pub(super) fn connect_saved_device(
         &mut self,
         dev: ConnectionProfile,
-        file_only: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -590,14 +559,9 @@ impl ZireaelApp {
             resolved.password = fallback_pw;
         }
         if resolved.password.is_empty() {
-            self.open_auth_modal(resolved, file_only, None, cx);
+            self.open_auth_modal(resolved, None, cx);
             return;
         }
-        if file_only {
-            self.nav = NavPage::Files;
-            self.start_file_channel(ConnectTarget::Profile(resolved), cx);
-        } else {
-            self.start_viewer(ConnectTarget::Profile(resolved), window, cx);
-        }
+        self.start_viewer(ConnectTarget::Profile(resolved), window, cx);
     }
 }

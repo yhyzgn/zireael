@@ -39,7 +39,6 @@ impl ZireaelApp {
                 "设备列表",
                 (dev_count > 0).then_some(dev_count),
             ),
-            (NavPage::Files, IconName::Folder, "文件传输", None),
             (NavPage::Settings, IconName::Settings, "设置中心", None),
         ];
 

@@ -15,7 +15,7 @@ use super::widgets::{
     BtnKind, BtnSize, bento_card, inset_panel, zr_button, zr_button_loading, meta_pill,
     page_header, segmented_bar, setting_row,
 };
-use super::{ZireaelApp, NavPage, QualityPreset, SettingsTab};
+use super::{ZireaelApp, QualityPreset, SettingsTab};
 
 impl ZireaelApp {
     pub(super) fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1679,35 +1679,19 @@ impl ZireaelApp {
                     .child(setting_row(
                         &theme,
                         IconName::Terminal,
-                        "回环预览与文件联调",
-                        "不经过远端主机，直接在本机验证多屏采集、编解码渲染与文件通道",
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(zr_button(
-                                "dev-loopback-view",
-                                &theme,
-                                BtnKind::Primary,
-                                BtnSize::Compact,
-                                Some(IconName::Play),
-                                "本机回环预览",
-                                cx.listener(|this, _ev, window, cx| {
-                                    this.start_viewer(ConnectTarget::LocalLoopback, window, cx);
-                                }),
-                            ))
-                            .child(zr_button(
-                                "dev-loopback-file",
-                                &theme,
-                                BtnKind::Secondary,
-                                BtnSize::Compact,
-                                Some(IconName::Folder),
-                                "本机文件联调",
-                                cx.listener(|this, _ev, _w, cx| {
-                                    this.nav = NavPage::Files;
-                                    this.start_file_channel(ConnectTarget::LocalLoopback, cx);
-                                }),
-                            )),
+                        "本机回环预览联调",
+                        "不经过远端主机，直接在本机验证多屏采集、编解码渲染与剪贴板同步",
+                        zr_button(
+                            "dev-loopback-view",
+                            &theme,
+                            BtnKind::Primary,
+                            BtnSize::Compact,
+                            Some(IconName::Play),
+                            "本机回环预览",
+                            cx.listener(|this, _ev, window, cx| {
+                                this.start_viewer(ConnectTarget::LocalLoopback, window, cx);
+                            }),
+                        ),
                     )),
             )
             .child(

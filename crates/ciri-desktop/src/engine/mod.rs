@@ -1,14 +1,13 @@
 mod controller;
 mod host;
 
-use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
 use ciri_access::{generate_temp_password, AuthAttemptGuard, FixedPasswordHash};
-use ciri_media::{FileEntryMeta, HostActionKind, MediaMode, SessionMessage, StreamDescriptor};
+use ciri_media::{HostActionKind, MediaMode, SessionMessage, StreamDescriptor};
 use ciri_transport::SecureChannel;
 use gpui::RenderImage;
 use tokio::net::TcpStream;
@@ -19,7 +18,7 @@ use crate::storage::{AppSettings, ConnectionProfile};
 use crate::transfer::HostPolicyToggles;
 
 use self::controller::{run_controller, ControllerEndpoint};
-use self::host::{run_combined_host, run_inprocess_file_only_host, run_inprocess_loopback_host};
+use self::host::{run_combined_host, run_inprocess_loopback_host};
 
 #[derive(Clone, Debug)]
 pub enum ConnectTarget {
@@ -73,11 +72,6 @@ pub enum SessionNotice {
         offer_id: u64,
         summary: String,
     },
-    RemoteFileList {
-        rel_path: String,
-        entries: Vec<FileEntryMeta>,
-        error: Option<String>,
-    },
     FileTransferProgress {
         file_name: String,
         is_upload: bool,
@@ -126,16 +120,6 @@ pub enum EngineCommand {
     SyncClipboardNow,
     FlushPendingClipboardOffer,
     PullRemoteClipboardOffer(u64),
-    ListRemoteFiles(String),
-    UploadFile {
-        local_path: PathBuf,
-        remote_rel_path: String,
-    },
-    DownloadFile {
-        remote_rel_path: String,
-        local_dest: PathBuf,
-    },
-    CancelFileTransfer,
     HostAction(HostActionKind),
     TerminalOpen {
         session_id: u32,
@@ -199,7 +183,6 @@ impl PointerMailbox {
 pub struct ActiveSessionHandle {
     pub cmd_tx: mpsc::UnboundedSender<EngineCommand>,
     pointer_mailbox: Arc<PointerMailbox>,
-    file_cancel: Arc<AtomicBool>,
     tokio: TokioHandle,
     controller_task: tokio::task::JoinHandle<()>,
     host_task: Option<tokio::task::JoinHandle<()>>,
@@ -212,12 +195,6 @@ impl ActiveSessionHandle {
             return;
         }
         let _ = self.cmd_tx.send(cmd);
-    }
-
-    pub fn cancel_file_transfer(&self) {
-        self.file_cancel
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        let _ = self.cmd_tx.send(EngineCommand::CancelFileTransfer);
     }
 
     pub fn clear_pointer(&self) {
@@ -437,7 +414,6 @@ pub fn start_session(
             ActiveSessionHandle {
                 cmd_tx,
                 pointer_mailbox,
-                file_cancel,
                 tokio: tokio.clone(),
                 controller_task,
                 host_task: Some(host_task),
@@ -484,121 +460,6 @@ pub fn start_session(
             ActiveSessionHandle {
                 cmd_tx,
                 pointer_mailbox,
-                file_cancel,
-                tokio: tokio.clone(),
-                controller_task,
-                host_task: None,
-            }
-        }
-    }
-}
-
-/// Starts a standalone `SessionMode::FileOnly` transfer session (zero screen capture / zero input).
-pub fn start_file_only_session(
-    tokio: &TokioHandle,
-    target: ConnectTarget,
-    toggles: HostPolicyToggles,
-    self_device_id: String,
-    auto_lan_direct: bool,
-    mailbox: Arc<Mutex<SessionMailbox>>,
-    wake_tx: async_channel::Sender<()>,
-) -> ActiveSessionHandle {
-    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    let pointer_mailbox = Arc::new(PointerMailbox::default());
-    let file_cancel = Arc::new(AtomicBool::new(false));
-    let cancel_ctrl = file_cancel.clone();
-    match target {
-        ConnectTarget::LocalLoopback => {
-            let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<Result<(String, String)>>();
-            let host_mailbox = mailbox.clone();
-            let host_wake = wake_tx.clone();
-            let host_task = tokio.spawn(async move {
-                if let Err(err) = run_inprocess_file_only_host(ready_tx, toggles).await {
-                    push_notice(
-                        &host_mailbox,
-                        &host_wake,
-                        SessionNotice::Error(format!("本机文件通道异常: {err}")),
-                    );
-                }
-            });
-            let ctrl_mailbox = mailbox.clone();
-            let ctrl_wake = wake_tx.clone();
-            let controller_pointer_mailbox = pointer_mailbox.clone();
-            let controller_task = tokio.spawn(async move {
-                let Ok(Ok((addr, host_fp))) = ready_rx.await else {
-                    push_notice(
-                        &ctrl_mailbox,
-                        &ctrl_wake,
-                        SessionNotice::Error("本机文件服务未启动".into()),
-                    );
-                    return;
-                };
-                if let Err(err) = run_controller(
-                    ControllerEndpoint::Direct(addr),
-                    host_fp,
-                    String::new(),
-                    true,
-                    cmd_rx,
-                    cancel_ctrl,
-                    controller_pointer_mailbox,
-                    ctrl_mailbox.clone(),
-                    ctrl_wake.clone(),
-                )
-                .await
-                {
-                    push_notice(
-                        &ctrl_mailbox,
-                        &ctrl_wake,
-                        SessionNotice::Disconnected(err.to_string()),
-                    );
-                }
-            });
-            ActiveSessionHandle {
-                cmd_tx,
-                pointer_mailbox,
-                file_cancel,
-                tokio: tokio.clone(),
-                controller_task,
-                host_task: Some(host_task),
-            }
-        }
-        ConnectTarget::Profile(profile) => {
-            let ctrl_mailbox = mailbox.clone();
-            let ctrl_wake = wake_tx.clone();
-            let controller_pointer_mailbox = pointer_mailbox.clone();
-            let controller_task = tokio.spawn(async move {
-                let endpoint = ControllerEndpoint::Hbbs {
-                    hbbs: profile.hbbs.clone(),
-                    relay: profile.relay.clone(),
-                    relay_key: profile.relay_key.clone(),
-                    peer_id: profile.peer_id.clone(),
-                    self_device_id,
-                    auto_lan_direct,
-                };
-                if let Err(err) = run_controller(
-                    endpoint,
-                    profile.peer_fp.clone(),
-                    profile.password.clone(),
-                    true,
-                    cmd_rx,
-                    cancel_ctrl,
-                    controller_pointer_mailbox,
-                    ctrl_mailbox.clone(),
-                    ctrl_wake.clone(),
-                )
-                .await
-                {
-                    push_notice(
-                        &ctrl_mailbox,
-                        &ctrl_wake,
-                        SessionNotice::Disconnected(err.to_string()),
-                    );
-                }
-            });
-            ActiveSessionHandle {
-                cmd_tx,
-                pointer_mailbox,
-                file_cancel,
                 tokio: tokio.clone(),
                 controller_task,
                 host_task: None,

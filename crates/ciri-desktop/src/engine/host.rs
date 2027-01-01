@@ -461,27 +461,6 @@ async fn handle_host_aux_message(
     Ok(())
 }
 
-pub(super) async fn run_inprocess_file_only_host(
-    ready_tx: tokio::sync::oneshot::Sender<Result<(String, String)>>,
-    toggles: HostPolicyToggles,
-) -> Result<()> {
-    let host_key = load_or_create_identity(&default_identity_path("host"))?;
-    let host_fp_hex = ed25519_fingerprint_hex(&host_key.verifying_key());
-    let ctrl_key = load_or_create_identity(&default_identity_path("controller"))?;
-    let expected_ctrl_fp = ed25519_fingerprint(&ctrl_key.verifying_key());
-
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let bound_addr = listener.local_addr()?.to_string();
-    let _ = ready_tx.send(Ok((bound_addr, host_fp_hex.clone())));
-
-    let (tcp, _) = listener.accept().await?;
-    let _ = tcp.set_nodelay(true);
-    let wait = Duration::from_secs(15);
-    let mut ch = handshake_responder(tcp, &host_key, Some(&expected_ctrl_fp), wait).await?;
-    let _ = recv_msg(&mut ch, Duration::from_secs(5)).await;
-    run_host_file_only_loop(ch, toggles, SceneKind::LanDirect, host_fp_hex, None).await
-}
-
 async fn run_host_file_only_loop(
     mut ch: SecureChannel<TcpStream>,
     toggles: HostPolicyToggles,
