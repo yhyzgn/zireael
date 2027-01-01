@@ -556,31 +556,21 @@ fn run_live_loop(
                 return;
             }
             let slice = &raw[chunk_offset..end];
-            let mut rgb_vec = Vec::new();
-            if super::frame::normalize_to_rgb24_into(
-                slice,
-                pf,
-                size.width,
-                size.height,
+            st.seq = st.seq.saturating_add(1);
+            let frame = LiveFrame {
+                seq: st.seq,
+                captured_at_ms: now_epoch_ms(),
+                format: pf,
+                width: size.width,
+                height: size.height,
                 stride,
-                &mut rgb_vec,
-            )
-            .is_ok()
-            {
-                st.seq = st.seq.saturating_add(1);
-                let frame = LiveFrame {
-                    seq: st.seq,
-                    captured_at_ms: now_epoch_ms(),
-                    format: pf,
-                    width: size.width,
-                    height: size.height,
-                    rgb24: std::sync::Arc::new(rgb_vec),
-                };
-                if let Ok(mut g) = slot_proc.0.lock() {
-                    g.last_good = Some(frame.clone());
-                    g.latest = Some(frame);
-                    slot_proc.1.notify_all();
-                }
+                pixels: std::sync::Arc::new(slice.to_vec()),
+                cursor: None,
+            };
+            if let Ok(mut g) = slot_proc.0.lock() {
+                g.last_good = Some(frame.clone());
+                g.latest = Some(frame);
+                slot_proc.1.notify_all();
             }
         })
         .register()
@@ -879,28 +869,23 @@ fn run_multi_loop(
                     return;
                 }
                 let slice = &raw[chunk_offset..end];
-                // Reuse a pre-faulted 25MB+ RGB24 buffer from the pool when available
-                // to avoid per-frame mmap() + kernel zero-page faults on 4K60 streams.
+                // Reuse a pre-faulted native pixel buffer from the pool and copy raw SHM bytes
+                // directly (single fast memcpy, zero pixel swizzling or thread spawns inside the
+                // PipeWire real-time callback).
                 let mut recycled = st
                     .buf_pool
                     .iter()
                     .position(|b| std::sync::Arc::strong_count(b) == 1)
                     .map(|pos| st.buf_pool.swap_remove(pos))
                     .unwrap_or_else(|| std::sync::Arc::new(Vec::new()));
-                let convert_ok = if let Some(rgb_vec) = std::sync::Arc::get_mut(&mut recycled) {
-                    super::frame::normalize_to_rgb24_into(
-                        slice,
-                        pf,
-                        size.width,
-                        size.height,
-                        stride,
-                        rgb_vec,
-                    )
-                    .is_ok()
+                let copied = if let Some(raw_vec) = std::sync::Arc::get_mut(&mut recycled) {
+                    raw_vec.clear();
+                    raw_vec.extend_from_slice(slice);
+                    true
                 } else {
                     false
                 };
-                if convert_ok {
+                if copied {
                     let frame_arc = std::sync::Arc::clone(&recycled);
                     if st.buf_pool.len() < 4 {
                         st.buf_pool.push(recycled);
@@ -913,7 +898,9 @@ fn run_multi_loop(
                         format: pf,
                         width: size.width,
                         height: size.height,
-                        rgb24: frame_arc,
+                        stride,
+                        pixels: frame_arc,
+                        cursor: None,
                     };
                     if let Ok(mut g) = slot_proc.0.lock() {
                         g.last_good = Some(frame.clone());

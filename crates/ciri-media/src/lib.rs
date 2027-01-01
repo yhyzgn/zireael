@@ -9,7 +9,10 @@ pub use exact_tiles::{
     FrameBegin, FrameEnd, TileBatch, TileEncoding, TileRect, MAX_EDGE, MAX_PIXELS, TILE_SIZE,
 };
 #[cfg(feature = "h264")]
-pub use h264::{DecodedH264Frame, EncodedH264Frame, H264Decoder, H264Encoder};
+pub use h264::{
+    DecodedH264Frame, EncodedH264Frame, H264Decoder, H264Encoder, NativeFrameRef,
+    SourcePixelFormat,
+};
 pub use motion::{
     downsample_2x_rgb24, encode_motion_jpeg, EncodedMotionFrame, MediaMode,
     MOTION_DEFAULT_QUALITY, MOTION_DIRTY_TILE_THRESHOLD,

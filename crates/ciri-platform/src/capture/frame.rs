@@ -17,7 +17,81 @@ pub struct LiveFrame {
     pub format: PixelFormat,
     pub width: u32,
     pub height: u32,
-    pub rgb24: Arc<Vec<u8>>,
+    pub stride: u32,
+    /// Native captured pixel buffer (`format` with row stride `stride`).
+    /// Passed zero-copy from DXGI/ScreenCaptureKit or single raw memcpy from PipeWire SHM.
+    pub pixels: Arc<Vec<u8>>,
+    /// Optional host software cursor overlay `(x, y)` composited in-register during encoding
+    /// with zero full-frame buffer copy.
+    pub cursor: Option<(i32, i32)>,
+}
+
+impl LiveFrame {
+    /// Lazily materializes a packed RGB24 buffer (with cursor composited if present) for
+    /// lossless `Exact` encoding or CLI diagnostics.
+    pub fn to_rgb24(&self) -> Result<Vec<u8>, CaptureError> {
+        let mut rgb = Vec::new();
+        normalize_to_rgb24_into(
+            &self.pixels,
+            self.format,
+            self.width,
+            self.height,
+            self.stride,
+            &mut rgb,
+        )?;
+        if let Some((cx, cy)) = self.cursor {
+            draw_arrow_cursor_rgb24(&mut rgb, self.width, self.height, cx, cy);
+        }
+        Ok(rgb)
+    }
+}
+
+/// Composites a crisp 12x18 white-with-black-outline pointer arrow into `rgb24` at `(cx, cy)`.
+pub fn draw_arrow_cursor_rgb24(rgb24: &mut [u8], width: u32, height: u32, cx: i32, cy: i32) {
+    const ARROW: [&[u8]; 18] = [
+        b"#           ",
+        b"##          ",
+        b"#.#         ",
+        b"#..#        ",
+        b"#...#       ",
+        b"#....#      ",
+        b"#.....#     ",
+        b"#......#    ",
+        b"#.......#   ",
+        b"#........#  ",
+        b"#.........# ",
+        b"#......#####",
+        b"#...#..#    ",
+        b"#..# #..#   ",
+        b"#.#  #..#   ",
+        b"##    #..#  ",
+        b"#     #..#  ",
+        b"       ##   ",
+    ];
+    let w = width as i32;
+    let h = height as i32;
+    for (dy, row) in ARROW.iter().enumerate() {
+        let py = cy + dy as i32;
+        if py < 0 || py >= h {
+            continue;
+        }
+        for (dx, &px_ch) in row.iter().enumerate() {
+            if px_ch == b' ' {
+                continue;
+            }
+            let px = cx + dx as i32;
+            if px < 0 || px >= w {
+                continue;
+            }
+            let off = ((py as usize) * (width as usize) + (px as usize)) * 3;
+            if off + 2 < rgb24.len() {
+                let color = if px_ch == b'#' { 16u8 } else { 255u8 };
+                rgb24[off] = color;
+                rgb24[off + 1] = color;
+                rgb24[off + 2] = color;
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

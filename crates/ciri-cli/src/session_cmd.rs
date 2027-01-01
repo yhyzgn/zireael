@@ -739,6 +739,7 @@ async fn run_host_once(args: &HostArgs) -> Result<()> {
                 }
 
                 // Decide between fast ½× Motion JPEG and bit-exact RGB24 tiles.
+                let captured_rgb = captured.to_rgb24()?;
                 let send_motion = if settle_now || media_mode == MediaMode::Exact {
                     false
                 } else if media_mode == MediaMode::Motion {
@@ -748,13 +749,15 @@ async fn run_host_once(args: &HostArgs) -> Result<()> {
                     let is_small = last_motion_frame.as_ref().is_some_and(|prev| {
                         prev.width == captured.width
                             && prev.height == captured.height
-                            && ciri_media::motion::count_dirty_tiles_raw(
-                                &prev.rgb24,
-                                &captured.rgb24,
-                                captured.width,
-                                captured.height,
-                                MOTION_DIRTY_TILE_THRESHOLD,
-                            ) < MOTION_DIRTY_TILE_THRESHOLD
+                            && prev.to_rgb24().ok().is_some_and(|prev_rgb| {
+                                ciri_media::motion::count_dirty_tiles_raw(
+                                    &prev_rgb,
+                                    &captured_rgb,
+                                    captured.width,
+                                    captured.height,
+                                    MOTION_DIRTY_TILE_THRESHOLD,
+                                ) < MOTION_DIRTY_TILE_THRESHOLD
+                            })
                     });
                     if is_small {
                         small_motion_streak = small_motion_streak.saturating_add(1);
@@ -774,7 +777,7 @@ async fn run_host_once(args: &HostArgs) -> Result<()> {
                         &desc.mapping_id,
                         captured.width,
                         captured.height,
-                        &captured.rgb24,
+                        &captured_rgb,
                         MOTION_DIRTY_TILE_THRESHOLD,
                     ) {
                         None => true,
@@ -792,7 +795,7 @@ async fn run_host_once(args: &HostArgs) -> Result<()> {
                             h264_encoder.request_keyframe();
                         }
                         let hf = h264_encoder.encode(
-                            &captured.rgb24,
+                            &captured_rgb,
                             captured.width,
                             captured.height,
                             true,
@@ -818,7 +821,7 @@ async fn run_host_once(args: &HostArgs) -> Result<()> {
                     #[cfg(not(feature = "h264"))]
                     let (msg, coded_w, coded_h, wire_len, codec_tag) = {
                         let mf = encode_motion_jpeg(
-                            &captured.rgb24,
+                            &captured_rgb,
                             captured.width,
                             captured.height,
                             true,
@@ -890,7 +893,7 @@ async fn run_host_once(args: &HostArgs) -> Result<()> {
                     display_id: desc.mapping_id.clone(),
                     width: captured.width,
                     height: captured.height,
-                    rgb24: captured.rgb24.as_ref().clone(),
+                    rgb24: captured_rgb,
                 };
                 let t_enc = Instant::now();
                 let packets = encoder.encode(&frame)?;

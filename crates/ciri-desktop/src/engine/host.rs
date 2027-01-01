@@ -10,7 +10,7 @@ use ciri_access::{
     SceneKind, SessionMode,
 };
 #[cfg(feature = "h264")]
-use ciri_media::H264Encoder;
+use ciri_media::{H264Encoder, NativeFrameRef, SourcePixelFormat};
 use ciri_media::{
     ExactFrame, ExactTileEncoder, HostActionKind, MediaMode, SessionMessage, StreamDescriptor,
 };
@@ -1095,10 +1095,32 @@ impl HostEncoderWorker {
                                 if force_idr {
                                     h264_encoder.request_keyframe();
                                 }
-                                let hf = match h264_encoder.encode(
-                                    &captured.rgb24,
-                                    captured.width,
-                                    captured.height,
+                                let src_fmt = match captured.format {
+                                    ciri_platform::capture::PixelFormat::Bgrx => {
+                                        SourcePixelFormat::Bgrx
+                                    }
+                                    ciri_platform::capture::PixelFormat::Bgra => {
+                                        SourcePixelFormat::Bgra
+                                    }
+                                    ciri_platform::capture::PixelFormat::Rgbx => {
+                                        SourcePixelFormat::Rgbx
+                                    }
+                                    ciri_platform::capture::PixelFormat::Rgba => {
+                                        SourcePixelFormat::Rgba
+                                    }
+                                    ciri_platform::capture::PixelFormat::Rgb24 => {
+                                        SourcePixelFormat::Rgb24
+                                    }
+                                };
+                                let hf = match h264_encoder.encode_native(
+                                    NativeFrameRef {
+                                        pixels: &captured.pixels,
+                                        format: src_fmt,
+                                        width: captured.width,
+                                        height: captured.height,
+                                        stride: captured.stride,
+                                        cursor: captured.cursor,
+                                    },
                                     true,
                                 ) {
                                     Ok(hf) => hf,
@@ -1165,8 +1187,21 @@ impl HostEncoderWorker {
                             if settle_now {
                                 exact_encoder.reset_baseline();
                             }
-                            let rgb24 = std::sync::Arc::try_unwrap(captured.rgb24)
-                                .unwrap_or_else(|arc| (*arc).clone());
+                            let rgb24 = match captured.to_rgb24() {
+                                Ok(buf) => buf,
+                                Err(err) => {
+                                    log_warn(
+                                        "host",
+                                        &format!("无损帧格式转换异常: {err}"),
+                                    );
+                                    exact_encoder.reset_baseline();
+                                    let _ = out_tx.send(EncodedPacket::Skipped {
+                                        epoch,
+                                        need_epoch_bump: true,
+                                    });
+                                    continue;
+                                }
+                            };
                             let frame = ExactFrame {
                                 epoch,
                                 seq,

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use xcap::{FrameBufferPool, FrameReceiver, Monitor, VideoRecorder, VideoRecorderOptions};
 
-use super::frame::{normalize_to_rgb24_into, now_epoch_ms, CaptureError, LiveFrame, PixelFormat};
+use super::frame::{now_epoch_ms, CaptureError, LiveFrame, PixelFormat};
 
 #[derive(Clone, Debug)]
 pub struct DesktopMonitorInfo {
@@ -204,72 +204,40 @@ fn run_capture_loop(
     let mut seq: u64 = 0;
     let mut last_idx: usize = usize::MAX;
     let mut prev_cursor: Option<(usize, i32, i32)> = None;
-    let mut last_raw_rgba: Vec<u8> = Vec::new();
+    let mut last_frame_arc: Option<Arc<Vec<u8>>> = None;
     let mut last_dims: (u32, u32) = (0, 0);
-    let mut buf_pool: Vec<Arc<Vec<u8>>> = Vec::with_capacity(4);
     let frame_pool = FrameBufferPool::new(4);
 
     // Persistent DXGI Desktop Duplication (Windows) / ScreenCaptureKit (macOS) recorder for
     // 60+ FPS, ~1-2ms capture latency (vs ~65ms GDI BitBlt in `capture_image()`).
     let mut active_recorder: Option<(VideoRecorder, FrameReceiver)> = None;
 
-    let publish_rgba = |raw: &[u8],
-                        width: u32,
-                        height: u32,
-                        idx: usize,
-                        cur_cursor: Option<(usize, i32, i32)>,
-                        seq: &mut u64,
-                        buf_pool: &mut Vec<Arc<Vec<u8>>>| {
-        let stride = width.saturating_mul(4);
-        let mut recycled = buf_pool
-            .iter()
-            .position(|b| Arc::strong_count(b) == 1)
-            .map(|pos| buf_pool.swap_remove(pos))
-            .unwrap_or_else(|| Arc::new(Vec::new()));
-        let convert_ok = if let Some(rgb_vec) = Arc::get_mut(&mut recycled) {
-            let ok = normalize_to_rgb24_into(
-                raw,
-                PixelFormat::Rgba,
-                width,
-                height,
-                stride,
-                rgb_vec,
-            )
-            .is_ok();
-            if ok {
-                if let Some((c_idx, cx, cy)) = cur_cursor {
-                    if c_idx == idx {
-                        draw_arrow_cursor_rgb24(rgb_vec, width, height, cx, cy);
-                    }
-                }
-            }
-            ok
-        } else {
-            false
+    let publish_arc = |pixels: Arc<Vec<u8>>,
+                       width: u32,
+                       height: u32,
+                       idx: usize,
+                       cur_cursor: Option<(usize, i32, i32)>,
+                       seq: &mut u64| {
+        let cursor = cur_cursor.and_then(|(c_idx, cx, cy)| (c_idx == idx).then_some((cx, cy)));
+        *seq = seq.saturating_add(1);
+        let frame = LiveFrame {
+            seq: *seq,
+            captured_at_ms: now_epoch_ms(),
+            format: PixelFormat::Rgba,
+            width,
+            height,
+            stride: width.saturating_mul(4),
+            pixels,
+            cursor,
         };
-        if convert_ok {
-            *seq = seq.saturating_add(1);
-            let rgb_arc = Arc::clone(&recycled);
-            let frame = LiveFrame {
-                seq: *seq,
-                captured_at_ms: now_epoch_ms(),
-                format: PixelFormat::Rgba,
-                width,
-                height,
-                rgb24: rgb_arc,
-            };
-            if let Some(slot) = slots.get(idx) {
-                if let Ok(mut g) = slot.lock() {
-                    g.last_good = Some(frame.clone());
-                    g.latest = Some(frame);
-                }
-            }
-            if let Some(cb) = &on_frame {
-                cb();
+        if let Some(slot) = slots.get(idx) {
+            if let Ok(mut g) = slot.lock() {
+                g.last_good = Some(frame.clone());
+                g.latest = Some(frame);
             }
         }
-        if buf_pool.len() < 4 {
-            buf_pool.push(recycled);
+        if let Some(cb) = &on_frame {
+            cb();
         }
     };
 
@@ -283,7 +251,11 @@ fn run_capture_loop(
             }
             last_idx = idx;
             prev_cursor = None;
-            last_raw_rgba.clear();
+            if let Some(old_arc) = last_frame_arc.take() {
+                if let Ok(raw) = Arc::try_unwrap(old_arc) {
+                    frame_pool.recycle(raw);
+                }
+            }
             last_dims = (0, 0);
 
             let opts = VideoRecorderOptions::default().buffer_pool(frame_pool.clone());
@@ -307,11 +279,11 @@ fn run_capture_loop(
             if let Ok(rgba_img) = monitors[idx].capture_image() {
                 let w = rgba_img.width();
                 let h = rgba_img.height();
-                let raw = rgba_img.into_raw();
+                let frame_arc = Arc::new(rgba_img.into_raw());
                 let cur_cursor = cursor_pos.lock().ok().and_then(|g| *g);
                 prev_cursor = cur_cursor;
-                publish_rgba(&raw, w, h, idx, cur_cursor, &mut seq, &mut buf_pool);
-                last_raw_rgba = raw;
+                publish_arc(Arc::clone(&frame_arc), w, h, idx, cur_cursor, &mut seq);
+                last_frame_arc = Some(frame_arc);
                 last_dims = (w, h);
             }
         }
@@ -330,37 +302,44 @@ fn run_capture_loop(
                     }
                     if !latest.raw.is_empty() && latest.width > 0 && latest.height > 0 {
                         prev_cursor = cur_cursor;
-                        publish_rgba(
-                            &latest.raw,
+                        // True zero-copy: wrap the DXGI/SCK RGBA Vec directly in Arc without
+                        // converting to RGB24 or copying 8MB. Recycle the previous buffer when
+                        // the encoder has released it.
+                        let frame_arc = Arc::new(latest.raw);
+                        publish_arc(
+                            Arc::clone(&frame_arc),
                             latest.width,
                             latest.height,
                             idx,
                             cur_cursor,
                             &mut seq,
-                            &mut buf_pool,
                         );
-                        // Zero-copy swap into `last_raw_rgba` and recycle the previous buffer
-                        // back to the DXGI frame pool (avoids an 8MB memcpy every frame).
-                        std::mem::swap(&mut last_raw_rgba, &mut latest.raw);
+                        if let Some(old_arc) = last_frame_arc.replace(frame_arc) {
+                            if let Ok(old_raw) = Arc::try_unwrap(old_arc) {
+                                frame_pool.recycle(old_raw);
+                            }
+                        }
                         last_dims = (latest.width, latest.height);
+                    } else {
+                        frame_pool.recycle(latest.raw);
                     }
-                    frame_pool.recycle(latest.raw);
                     continue;
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    // Screen is static, but if the remote cursor moved, re-composite it onto
-                    // the cached RGBA frame immediately for 60+ FPS cursor responsiveness.
-                    if cursor_moved && !last_raw_rgba.is_empty() && last_dims.0 > 0 {
-                        prev_cursor = cur_cursor;
-                        publish_rgba(
-                            &last_raw_rgba,
-                            last_dims.0,
-                            last_dims.1,
-                            idx,
-                            cur_cursor,
-                            &mut seq,
-                            &mut buf_pool,
-                        );
+                    // Screen is static, but if the remote cursor moved, publish an 8-byte Arc
+                    // pointer clone with the updated cursor coordinates (0 bytes copied!).
+                    if cursor_moved && last_dims.0 > 0 {
+                        if let Some(ref cached_arc) = last_frame_arc {
+                            prev_cursor = cur_cursor;
+                            publish_arc(
+                                Arc::clone(cached_arc),
+                                last_dims.0,
+                                last_dims.1,
+                                idx,
+                                cur_cursor,
+                                &mut seq,
+                            );
+                        }
                     }
                     continue;
                 }
@@ -382,15 +361,25 @@ fn run_capture_loop(
                 let height = rgba_img.height();
                 let raw = rgba_img.into_raw();
                 let fast_sig = fast_sampled_hash(&raw);
-                let prev_sig = if !last_raw_rgba.is_empty() {
-                    Some(fast_sampled_hash(&last_raw_rgba))
-                } else {
-                    None
-                };
+                let prev_sig = last_frame_arc
+                    .as_ref()
+                    .map(|prev| fast_sampled_hash(prev));
                 if cursor_moved || prev_sig != Some(fast_sig) || last_dims != (width, height) {
                     prev_cursor = cur_cursor;
-                    publish_rgba(&raw, width, height, idx, cur_cursor, &mut seq, &mut buf_pool);
-                    last_raw_rgba = raw;
+                    let frame_arc = Arc::new(raw);
+                    publish_arc(
+                        Arc::clone(&frame_arc),
+                        width,
+                        height,
+                        idx,
+                        cur_cursor,
+                        &mut seq,
+                    );
+                    if let Some(old_arc) = last_frame_arc.replace(frame_arc) {
+                        if let Ok(old_raw) = Arc::try_unwrap(old_arc) {
+                            frame_pool.recycle(old_raw);
+                        }
+                    }
                     last_dims = (width, height);
                 }
                 // Periodically retry upgrading back to persistent DXGI/ScreenCaptureKit.
@@ -458,53 +447,4 @@ fn fast_sampled_hash(bytes: &[u8]) -> u64 {
         i += step;
     }
     hash ^ (bytes.len() as u64)
-}
-
-/// Composites a crisp 12x18 white-with-black-outline pointer arrow into `rgb24` at `(cx, cy)`
-/// so Windows/macOS `xcap` captures always display the remote host cursor cleanly.
-fn draw_arrow_cursor_rgb24(rgb24: &mut [u8], width: u32, height: u32, cx: i32, cy: i32) {
-    const ARROW: [&[u8]; 18] = [
-        b"#           ",
-        b"##          ",
-        b"#.#         ",
-        b"#..#        ",
-        b"#...#       ",
-        b"#....#      ",
-        b"#.....#     ",
-        b"#......#    ",
-        b"#.......#   ",
-        b"#........#  ",
-        b"#.........# ",
-        b"#......#####",
-        b"#...#..#    ",
-        b"#..# #..#   ",
-        b"#.#  #..#   ",
-        b"##    #..#  ",
-        b"#     #..#  ",
-        b"       ##   ",
-    ];
-    let w = width as i32;
-    let h = height as i32;
-    for (dy, row) in ARROW.iter().enumerate() {
-        let py = cy + dy as i32;
-        if py < 0 || py >= h {
-            continue;
-        }
-        for (dx, &px_ch) in row.iter().enumerate() {
-            if px_ch == b' ' {
-                continue;
-            }
-            let px = cx + dx as i32;
-            if px < 0 || px >= w {
-                continue;
-            }
-            let off = ((py as usize) * (width as usize) + (px as usize)) * 3;
-            if off + 2 < rgb24.len() {
-                let color = if px_ch == b'#' { 16u8 } else { 255u8 };
-                rgb24[off] = color;
-                rgb24[off + 1] = color;
-                rgb24[off + 2] = color;
-            }
-        }
-    }
 }

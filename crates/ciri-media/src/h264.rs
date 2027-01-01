@@ -8,6 +8,33 @@ use openh264::OpenH264API;
 
 use crate::exact_tiles::{expected_rgb_len, validate_dimensions, ExactError};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourcePixelFormat {
+    Bgrx,
+    Bgra,
+    Rgbx,
+    Rgba,
+    Rgb24,
+}
+
+impl SourcePixelFormat {
+    #[inline]
+    fn bpp(self) -> usize {
+        match self {
+            Self::Rgb24 => 3,
+            Self::Bgrx | Self::Bgra | Self::Rgbx | Self::Rgba => 4,
+        }
+    }
+
+    #[inline]
+    fn rgb_offsets(self) -> (usize, usize, usize) {
+        match self {
+            Self::Bgrx | Self::Bgra => (2, 1, 0),
+            Self::Rgbx | Self::Rgba | Self::Rgb24 => (0, 1, 2),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EncodedH264Frame {
     pub width: u32,
@@ -23,24 +50,116 @@ pub struct DecodedH264Frame {
     pub bgra: Vec<u8>,
 }
 
-/// Reusable scratch buffers for zero-allocation RGB24 -> I420 conversion across frames.
+/// Reusable scratch buffers for zero-allocation native-pixels -> I420 conversion across frames.
 #[derive(Default)]
 struct I420Scratch {
-    cached_dims: (u32, u32, u32, u32),
+    cached_dims: (u32, u32, u32, u32, usize),
     x_map: Vec<usize>,
     x_map2: Vec<usize>,
 }
 
-/// Fast multi-threaded single-pass RGB24 -> I420 (optionally downsampled to fit `max_edge`)
-/// using integer BT.601 math. Splits rows in pairs across CPU cores with zero unsafe code.
-fn rgb24_to_i420_into(
-    rgb24: &[u8],
-    width: u32,
-    height: u32,
+#[derive(Clone, Copy, Debug)]
+pub struct NativeFrameRef<'a> {
+    pub pixels: &'a [u8],
+    pub format: SourcePixelFormat,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub cursor: Option<(i32, i32)>,
+}
+
+/// Composites a crisp 12x18 pointer arrow directly onto I420 Y/U/V planes (~1µs, zero full-frame
+/// copy of the captured desktop buffer).
+fn draw_arrow_cursor_i420(
+    y_plane: &mut [u8],
+    u_plane: &mut [u8],
+    v_plane: &mut [u8],
+    coded_dims: (usize, usize),
+    orig_dims: (u32, u32),
+    cursor: (i32, i32),
+) {
+    let (coded_w, coded_h) = coded_dims;
+    let (orig_w, orig_h) = orig_dims;
+    let (cx, cy) = cursor;
+    const ARROW: [&[u8]; 18] = [
+        b"#           ",
+        b"##          ",
+        b"#.#         ",
+        b"#..#        ",
+        b"#...#       ",
+        b"#....#      ",
+        b"#.....#     ",
+        b"#......#    ",
+        b"#.......#   ",
+        b"#........#  ",
+        b"#.........# ",
+        b"#......#####",
+        b"#...#..#    ",
+        b"#..# #..#   ",
+        b"#.#  #..#   ",
+        b"##    #..#  ",
+        b"#     #..#  ",
+        b"       ##   ",
+    ];
+    let sx = if orig_w > 0 && coded_w != orig_w as usize {
+        ((i64::from(cx) * coded_w as i64) / i64::from(orig_w)) as i32
+    } else {
+        cx
+    };
+    let sy = if orig_h > 0 && coded_h != orig_h as usize {
+        ((i64::from(cy) * coded_h as i64) / i64::from(orig_h)) as i32
+    } else {
+        cy
+    };
+    let w = coded_w as i32;
+    let h = coded_h as i32;
+    let uv_w = coded_w / 2;
+    for (dy, row) in ARROW.iter().enumerate() {
+        let py = sy + dy as i32;
+        if py < 0 || py >= h {
+            continue;
+        }
+        let y_row_off = (py as usize) * coded_w;
+        let uv_row_off = ((py as usize) >> 1) * uv_w;
+        for (dx, &px_ch) in row.iter().enumerate() {
+            if px_ch == b' ' {
+                continue;
+            }
+            let px = sx + dx as i32;
+            if px < 0 || px >= w {
+                continue;
+            }
+            let y_val = if px_ch == b'#' { 16u8 } else { 235u8 };
+            let y_idx = y_row_off + px as usize;
+            if y_idx < y_plane.len() {
+                y_plane[y_idx] = y_val;
+            }
+            let uv_idx = uv_row_off + ((px as usize) >> 1);
+            if uv_idx < u_plane.len() {
+                u_plane[uv_idx] = 128;
+                v_plane[uv_idx] = 128;
+            }
+        }
+    }
+}
+
+/// Fast multi-threaded single-pass native pixels (BGRA/BGRx/RGBA/RGBx/RGB24) -> I420
+/// (optionally downsampled to fit `max_edge`) using integer BT.601 math.
+/// Eliminates any intermediate RGB24 buffer completely.
+fn pixels_to_i420_into(
+    frame: NativeFrameRef<'_>,
     max_edge: u32,
     scratch: &mut I420Scratch,
     i420: &mut Vec<u8>,
 ) -> (u32, u32) {
+    let NativeFrameRef {
+        pixels: src,
+        format,
+        width,
+        height,
+        stride,
+        cursor,
+    } = frame;
     let long_edge = width.max(height);
     let (ew, eh) = if max_edge > 0 && long_edge > max_edge {
         let num = u64::from(max_edge);
@@ -64,19 +183,22 @@ fn rgb24_to_i420_into(
 
     let src_w = width as usize;
     let src_h = height as usize;
-    let src_stride = src_w * 3;
+    let bpp = format.bpp();
+    let (ro, go, bo) = format.rgb_offsets();
+    let src_stride = (stride as usize).max(src_w * bpp);
     let uv_w = w / 2;
 
-    // Precompute source x byte offsets (3 bytes per pixel) only when dimensions change.
     let downscaled = w < src_w || h < src_h;
-    if scratch.cached_dims != (width, height, ew, eh) {
+    if downscaled && scratch.cached_dims != (width, height, ew, eh, bpp) {
         scratch.x_map.clear();
-        scratch.x_map.extend((0..w).map(|dx| ((dx * src_w) / w).min(src_w - 1) * 3));
+        scratch
+            .x_map
+            .extend((0..w).map(|dx| ((dx * src_w) / w).min(src_w - 1) * bpp));
         scratch.x_map2.clear();
         scratch
             .x_map2
-            .extend((0..w).map(|dx| ((((dx * src_w) / w) + 1).min(src_w - 1)) * 3));
-        scratch.cached_dims = (width, height, ew, eh);
+            .extend((0..w).map(|dx| ((((dx * src_w) / w) + 1).min(src_w - 1)) * bpp));
+        scratch.cached_dims = (width, height, ew, eh, bpp);
     }
     let x_map_ref = scratch.x_map.as_slice();
     let x_map2_ref = scratch.x_map2.as_slice();
@@ -105,30 +227,23 @@ fn rgb24_to_i420_into(
             scope.spawn(move || {
                 let sample_rgb = |row_a: &[u8], row_b: &[u8], dx: usize| -> (i32, i32, i32) {
                     let i0 = x_map_ref[dx];
-                    if !downscaled {
-                        return (
-                            i32::from(row_a[i0]),
-                            i32::from(row_a[i0 + 1]),
-                            i32::from(row_a[i0 + 2]),
-                        );
-                    }
                     let i1 = x_map2_ref[dx];
-                    let r = (i32::from(row_a[i0])
-                        + i32::from(row_a[i1])
-                        + i32::from(row_b[i0])
-                        + i32::from(row_b[i1])
+                    let r = (i32::from(row_a[i0 + ro])
+                        + i32::from(row_a[i1 + ro])
+                        + i32::from(row_b[i0 + ro])
+                        + i32::from(row_b[i1 + ro])
                         + 2)
                         >> 2;
-                    let g = (i32::from(row_a[i0 + 1])
-                        + i32::from(row_a[i1 + 1])
-                        + i32::from(row_b[i0 + 1])
-                        + i32::from(row_b[i1 + 1])
+                    let g = (i32::from(row_a[i0 + go])
+                        + i32::from(row_a[i1 + go])
+                        + i32::from(row_b[i0 + go])
+                        + i32::from(row_b[i1 + go])
                         + 2)
                         >> 2;
-                    let b = (i32::from(row_a[i0 + 2])
-                        + i32::from(row_a[i1 + 2])
-                        + i32::from(row_b[i0 + 2])
-                        + i32::from(row_b[i1 + 2])
+                    let b = (i32::from(row_a[i0 + bo])
+                        + i32::from(row_a[i1 + bo])
+                        + i32::from(row_b[i0 + bo])
+                        + i32::from(row_b[i1 + bo])
                         + 2)
                         >> 2;
                     (r, g, b)
@@ -141,11 +256,44 @@ fn rgb24_to_i420_into(
                     } else {
                         dy
                     };
-                    let src_row = &rgb24[sy * src_stride..(sy + 1) * src_stride];
+                    let src_row = &src[sy * src_stride..sy * src_stride + src_w * bpp];
                     let y_row = &mut y_band[local_y * w..(local_y + 1) * w];
                     if !downscaled {
-                        // Fast contiguous 1:1 path (auto-vectorizes cleanly with zero index tables).
-                        if (local_y & 1) == 0 {
+                        // Fast contiguous 1:1 path (zero intermediate RGB24, zero index tables).
+                        if bpp == 4 {
+                            if (local_y & 1) == 0 {
+                                let uv_row = (local_y >> 1) * uv_w;
+                                let u_row = &mut u_band[uv_row..uv_row + uv_w];
+                                let v_row = &mut v_band[uv_row..uv_row + uv_w];
+                                for (pair_idx, px8) in src_row[..w * 4].chunks_exact(8).enumerate()
+                                {
+                                    let r0 = i32::from(px8[ro]);
+                                    let g0 = i32::from(px8[go]);
+                                    let b0 = i32::from(px8[bo]);
+                                    let dx = pair_idx << 1;
+                                    y_row[dx] =
+                                        (((66 * r0 + 129 * g0 + 25 * b0 + 128) >> 8) + 16) as u8;
+                                    u_row[pair_idx] =
+                                        (((-38 * r0 - 74 * g0 + 112 * b0 + 128) >> 8) + 128) as u8;
+                                    v_row[pair_idx] =
+                                        (((112 * r0 - 94 * g0 - 18 * b0 + 128) >> 8) + 128) as u8;
+
+                                    let r1 = i32::from(px8[4 + ro]);
+                                    let g1 = i32::from(px8[4 + go]);
+                                    let b1 = i32::from(px8[4 + bo]);
+                                    y_row[dx + 1] =
+                                        (((66 * r1 + 129 * g1 + 25 * b1 + 128) >> 8) + 16) as u8;
+                                }
+                            } else {
+                                for (dx, px4) in src_row[..w * 4].chunks_exact(4).enumerate() {
+                                    let r = i32::from(px4[ro]);
+                                    let g = i32::from(px4[go]);
+                                    let b = i32::from(px4[bo]);
+                                    y_row[dx] =
+                                        (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8;
+                                }
+                            }
+                        } else if (local_y & 1) == 0 {
                             let uv_row = (local_y >> 1) * uv_w;
                             let u_row = &mut u_band[uv_row..uv_row + uv_w];
                             let v_row = &mut v_band[uv_row..uv_row + uv_w];
@@ -178,7 +326,7 @@ fn rgb24_to_i420_into(
                         continue;
                     }
                     let sy2 = (sy + 1).min(src_h - 1);
-                    let src_row2 = &rgb24[sy2 * src_stride..(sy2 + 1) * src_stride];
+                    let src_row2 = &src[sy2 * src_stride..sy2 * src_stride + src_w * bpp];
                     if (local_y & 1) == 0 {
                         let uv_row = (local_y >> 1) * uv_w;
                         let u_row = &mut u_band[uv_row..uv_row + uv_w];
@@ -205,6 +353,11 @@ fn rgb24_to_i420_into(
             start_row += band_rows;
         }
     });
+    if let Some(cursor_pos) = cursor {
+        let (y_plane, uv_planes) = i420.split_at_mut(y_len);
+        let (u_plane, v_plane) = uv_planes.split_at_mut(uv_len);
+        draw_arrow_cursor_i420(y_plane, u_plane, v_plane, (w, h), (width, height), cursor_pos);
+    }
     (ew, eh)
 }
 
@@ -293,27 +446,37 @@ impl H264Encoder {
         Ok(())
     }
 
-    pub fn encode(
+    /// Encodes a native captured pixel buffer (BGRA/BGRx/RGBA/RGBx/RGB24) directly to H.264
+    /// in a single zero-intermediate-RGB24 pass, optionally compositing a host cursor in-place.
+    pub fn encode_native(
         &mut self,
-        rgb24: &[u8],
-        width: u32,
-        height: u32,
+        frame: NativeFrameRef<'_>,
         downsample_4k: bool,
     ) -> Result<EncodedH264Frame, ExactError> {
-        validate_dimensions(width, height)?;
-        let expected = expected_rgb_len(width, height)?;
-        if rgb24.len() != expected {
+        validate_dimensions(frame.width, frame.height)?;
+        let bpp = frame.format.bpp();
+        let row_bytes = (frame.width as usize).saturating_mul(bpp);
+        let st = (frame.stride as usize).max(row_bytes);
+        let min_len = if frame.height == 0 {
+            0
+        } else {
+            ((frame.height as usize) - 1)
+                .saturating_mul(st)
+                .saturating_add(row_bytes)
+        };
+        if frame.pixels.len() < min_len {
             return Err(ExactError::InvalidBufferLen {
-                expected,
-                actual: rgb24.len(),
+                expected: min_len,
+                actual: frame.pixels.len(),
             });
         }
 
         let target_max = if downsample_4k { self.max_edge } else { 0 };
-        let (ew, eh) = rgb24_to_i420_into(
-            rgb24,
-            width,
-            height,
+        let (ew, eh) = pixels_to_i420_into(
+            NativeFrameRef {
+                stride: st as u32,
+                ..frame
+            },
             target_max,
             &mut self.i420_scratch,
             &mut self.i420_buf,
@@ -344,6 +507,33 @@ impl H264Encoder {
             is_keyframe,
             annex_b,
         })
+    }
+
+    pub fn encode(
+        &mut self,
+        rgb24: &[u8],
+        width: u32,
+        height: u32,
+        downsample_4k: bool,
+    ) -> Result<EncodedH264Frame, ExactError> {
+        let expected = expected_rgb_len(width, height)?;
+        if rgb24.len() != expected {
+            return Err(ExactError::InvalidBufferLen {
+                expected,
+                actual: rgb24.len(),
+            });
+        }
+        self.encode_native(
+            NativeFrameRef {
+                pixels: rgb24,
+                format: SourcePixelFormat::Rgb24,
+                width,
+                height,
+                stride: width.saturating_mul(3),
+                cursor: None,
+            },
+            downsample_4k,
+        )
     }
 }
 
@@ -393,19 +583,15 @@ impl H264Decoder {
                         let u_row = &u_buf[(dy >> 1) * us..(dy >> 1) * us + w.div_ceil(2)];
                         let v_row = &v_buf[(dy >> 1) * vs..(dy >> 1) * vs + w.div_ceil(2)];
                         let out_row = &mut dst_band[ly * dst_row_bytes..(ly + 1) * dst_row_bytes];
-                        for dx in 0..w {
+                        for (dx, px4) in out_row.chunks_exact_mut(4).enumerate() {
                             let c = i32::from(y_row[dx]) - 16;
                             let d = i32::from(u_row[dx >> 1]) - 128;
                             let e = i32::from(v_row[dx >> 1]) - 128;
                             let c298 = 298 * c;
-                            let r = ((c298 + 409 * e + 128) >> 8).clamp(0, 255) as u8;
-                            let g = ((c298 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u8;
-                            let b = ((c298 + 516 * d + 128) >> 8).clamp(0, 255) as u8;
-                            let o = dx * 4;
-                            out_row[o] = b;
-                            out_row[o + 1] = g;
-                            out_row[o + 2] = r;
-                            out_row[o + 3] = 255;
+                            px4[0] = ((c298 + 516 * d + 128) >> 8).clamp(0, 255) as u8;
+                            px4[1] = ((c298 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u8;
+                            px4[2] = ((c298 + 409 * e + 128) >> 8).clamp(0, 255) as u8;
+                            px4[3] = 255;
                         }
                     }
                 });
@@ -478,5 +664,49 @@ mod tests {
             t_enc2.as_secs_f64() * 1000.0,
             t_dec2.as_secs_f64() * 1000.0,
         );
+    }
+
+    #[test]
+    fn encode_native_rgba_and_bgrx_with_cursor_overlay() {
+        let w = 640u32;
+        let h = 360u32;
+        let stride = w * 4;
+        let rgba = vec![80u8; (stride * h) as usize];
+        let mut enc = H264Encoder::default();
+        let mut dec = H264Decoder::new().unwrap();
+
+        let f1 = enc
+            .encode_native(
+                NativeFrameRef {
+                    pixels: &rgba,
+                    format: SourcePixelFormat::Rgba,
+                    width: w,
+                    height: h,
+                    stride,
+                    cursor: Some((100, 100)),
+                },
+                true,
+            )
+            .unwrap();
+        assert!(f1.is_keyframe);
+        let d1 = dec.decode_bgra(&f1.annex_b).unwrap().unwrap();
+        assert_eq!((d1.width, d1.height), (w, h));
+
+        let f2 = enc
+            .encode_native(
+                NativeFrameRef {
+                    pixels: &rgba,
+                    format: SourcePixelFormat::Bgrx,
+                    width: w,
+                    height: h,
+                    stride,
+                    cursor: Some((200, 150)),
+                },
+                true,
+            )
+            .unwrap();
+        assert!(!f2.is_keyframe);
+        let d2 = dec.decode_bgra(&f2.annex_b).unwrap().unwrap();
+        assert_eq!((d2.width, d2.height), (w, h));
     }
 }
