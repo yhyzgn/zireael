@@ -1,8 +1,10 @@
-use gpui::{Context, FontWeight, div, prelude::*, px};
+use gpui::{Context, FontWeight, div, img, prelude::*, px};
 use ciri_access::format_device_id;
 use liora_components::Divider;
 use liora_core::Config;
 use liora_icons_lucide::IconName;
+
+use crate::os_icon::{OsKind, os_icon_render_image};
 
 use super::widgets::{
     BtnKind, BtnSize, bento_card, inset_panel, zr_button, meta_pill, page_header, status_pill,
@@ -185,20 +187,38 @@ impl ZireaelApp {
                             .child(
                                 div()
                                     .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
+                                    .items_center()
+                                    .gap(px(10.0))
                                     .child(
-                                        div()
-                                            .text_size(px(15.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.neutral.text_1)
-                                            .child("允许远端控制本机"),
+                                        img(os_icon_render_image(
+                                            OsKind::current(),
+                                            theme.name == "dark",
+                                        ))
+                                        .w(px(34.0))
+                                        .h(px(34.0))
+                                        .flex_none(),
                                     )
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .text_color(theme.neutral.text_3)
-                                            .child("将识别码与密码告知对方即可接入"),
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(15.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(theme.neutral.text_1)
+                                                    .child("允许远端控制本机"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.neutral.text_3)
+                                                    .child(format!(
+                                                        "当前系统 {} · 将识别码与密码告知对方即可接入",
+                                                        OsKind::current().label()
+                                                    )),
+                                            ),
                                     ),
                             )
                             .child(host_pill),

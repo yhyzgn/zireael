@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     Bounds, Context, Corners, FontWeight, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta, ScrollEvent,
-    SharedString, canvas, div, point, prelude::*, px, size,
+    SharedString, canvas, div, img, point, prelude::*, px, size,
 };
 use ciri_media::{HostActionKind, MediaMode};
 use liora_components::Divider;
@@ -12,6 +12,7 @@ use liora_icons::Icon;
 use liora_icons_lucide::IconName;
 
 use crate::engine::{EngineCommand, FrameCodec};
+use crate::os_icon::os_icon_render_image;
 use crate::viewport::{
     FitMode, ModifierState, canvas_cursor_frac, compute_display_rect_with_pan, diff_modifiers,
     keystroke_to_x11_keysym,
@@ -176,15 +177,19 @@ impl ZireaelApp {
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(7.0))
                 .h(px(32.0))
                 .px(px(10.0))
                 .rounded(px(7.0))
                 .bg(theme.neutral.hover)
                 .child(
-                    liora_icons::Icon::new(IconName::Monitor)
-                        .size_units(14.0)
-                        .color(theme.neutral.text_2),
+                    img(os_icon_render_image(
+                        self.peer_os_kind,
+                        theme.name == "dark",
+                    ))
+                    .w(px(18.0))
+                    .h(px(18.0))
+                    .flex_none(),
                 )
                 .child(
                     div()

@@ -7,6 +7,7 @@ mod engine;
 mod host_backend;
 mod host_control;
 mod lan_discovery;
+mod os_icon;
 mod port_forward;
 mod privacy_curtain;
 mod remote_terminal;

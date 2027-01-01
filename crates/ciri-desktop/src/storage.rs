@@ -343,6 +343,8 @@ pub struct ConnectionProfile {
     pub favorite: bool,
     #[serde(default)]
     pub last_connected_ms: u64,
+    #[serde(default)]
+    pub os_kind: String,
 }
 
 impl ConnectionProfile {
@@ -1299,6 +1301,7 @@ mod tests {
             password: String::new(),
             favorite: false,
             last_connected_ms: 0,
+            os_kind: String::new(),
         };
         write_json_atomic_0600(&legacy_path, &legacy).unwrap();
 
@@ -1330,6 +1333,7 @@ mod tests {
             password: "secret".into(),
             favorite: true,
             last_connected_ms: 1234,
+            os_kind: "linux".into(),
         });
         book.save_atomic(&path).unwrap();
         let mut reloaded = DeviceBook::load(&path).unwrap();

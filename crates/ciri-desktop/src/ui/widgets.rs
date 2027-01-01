@@ -602,20 +602,6 @@ pub fn sidebar_nav_row(
         })
 }
 
-/// Clean icon badge (rounded tinted square with centered Lucide icon).
-pub fn icon_badge(icon: IconName, bg: Hsla, fg: Hsla, size_px: f32) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_none()
-        .w(px(size_px))
-        .h(px(size_px))
-        .rounded(px(8.0))
-        .bg(bg)
-        .child(Icon::new(icon).size_units(size_px * 0.5).color(fg))
-}
-
 /// Clean horizontal setting row inside a Bento settings card (naked icon, zero box clutter).
 pub fn setting_row(
     theme: &Theme,

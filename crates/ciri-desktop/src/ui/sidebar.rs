@@ -4,6 +4,7 @@ use liora_core::{Config, ThemeMode};
 use liora_icons_lucide::IconName;
 
 use crate::brand_icon::brand_glyph_render_image;
+use crate::os_icon::{OsKind, os_icon_render_image};
 
 use super::widgets::{BtnKind, BtnSize, zr_button, sidebar_nav_row, status_dot};
 use super::{ZireaelApp, NavPage};
@@ -65,6 +66,7 @@ impl ZireaelApp {
             })
             .collect();
 
+        let dark_mode = theme.name == "dark";
         let recent_els: Vec<_> = devices
             .into_iter()
             .take(5)
@@ -73,6 +75,12 @@ impl ZireaelApp {
                 let key = dev.device_key();
                 let is_direct = dev.is_direct();
                 let online = self.device_online_state(&dev.peer_id);
+                let dev_os = OsKind::detect(
+                    &dev.os_kind,
+                    &dev.name,
+                    &dev.peer_id,
+                    &self.settings.device_id,
+                );
                 let dot_color = if is_direct {
                     theme.info.suppl
                 } else if online == Some(true) {
@@ -111,7 +119,25 @@ impl ZireaelApp {
                         this.refresh_online_status(cx);
                         cx.notify();
                     }))
-                    .child(status_dot(dot_color, 7.0))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .w(px(22.0))
+                            .h(px(22.0))
+                            .child(
+                                img(os_icon_render_image(dev_os, dark_mode))
+                                    .w(px(22.0))
+                                    .h(px(22.0)),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .bottom(px(-1.0))
+                                    .right(px(-1.0))
+                                    .child(status_dot(dot_color, 6.5)),
+                            ),
+                    )
                     .child(
                         div()
                             .flex()

@@ -244,6 +244,7 @@ pub struct ZireaelApp {
     pub(super) remote_privacy_active: bool,
     pub(super) peer_fp_short: String,
     pub(super) peer_label: String,
+    pub(super) peer_os_kind: crate::os_icon::OsKind,
     pub(super) viewer_banner: String,
     pub(super) media_mode: MediaMode,
     pub(super) fit_mode: FitMode,
@@ -1112,6 +1113,7 @@ impl ZireaelApp {
             remote_privacy_active: false,
             peer_fp_short: String::new(),
             peer_label: String::new(),
+            peer_os_kind: crate::os_icon::OsKind::Unknown,
             viewer_banner: "正在连接...".into(),
             media_mode: initial_media_mode,
             fit_mode: initial_fit_mode,
@@ -1580,6 +1582,7 @@ impl ZireaelApp {
             password,
             favorite: false,
             last_connected_ms: now_epoch_ms(),
+            os_kind: String::new(),
         };
 
         self.pending_save_profile = Some((profile.clone(), self.quick_remember_password));
@@ -1892,6 +1895,15 @@ impl ZireaelApp {
         self.peer_label = match &target {
             ConnectTarget::LocalLoopback => "本机回环预览".into(),
             ConnectTarget::Profile(p) => p.name.clone(),
+        };
+        self.peer_os_kind = match &target {
+            ConnectTarget::LocalLoopback => crate::os_icon::OsKind::current(),
+            ConnectTarget::Profile(p) => crate::os_icon::OsKind::detect(
+                &p.os_kind,
+                &p.name,
+                &p.peer_id,
+                &self.settings.device_id,
+            ),
         };
         self.viewer_banner = match &target {
             ConnectTarget::LocalLoopback => "正在准备本机回环预览...".into(),
@@ -2328,6 +2340,15 @@ impl ZireaelApp {
                     active_stream_index,
                     can_input,
                 } => {
+                    if let Some(inferred) = streams
+                        .first()
+                        .and_then(|s| crate::os_icon::OsKind::from_stream_mapping(&s.mapping_id))
+                    {
+                        self.peer_os_kind = inferred;
+                        if let Some((ref mut prof, _)) = self.pending_save_profile {
+                            prof.os_kind = inferred.as_str().to_owned();
+                        }
+                    }
                     self.record_connected_device(&peer_fp, cx);
                     self.auth_modal = None;
                     self.screen = ScreenMode::Viewer;

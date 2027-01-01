@@ -1,4 +1,4 @@
-use gpui::{Context, FontWeight, Window, div, prelude::*, px};
+use gpui::{Context, FontWeight, Window, div, img, prelude::*, px};
 use ciri_access::format_device_id;
 use liora_components::Empty;
 use liora_core::Config;
@@ -6,11 +6,11 @@ use liora_icons_lucide::IconName;
 
 use crate::diagnostics::log_info;
 use crate::engine::ConnectTarget;
+use crate::os_icon::{OsKind, os_icon_render_image};
 use crate::storage::{ConnectionProfile, remove_saved_device, toggle_device_favorite};
 
 use super::widgets::{
-    BtnKind, BtnSize, bento_card, icon_badge, zr_button, meta_pill, page_header, segmented_bar,
-    status_pill,
+    BtnKind, BtnSize, bento_card, zr_button, meta_pill, page_header, segmented_bar, status_pill,
 };
 use super::{DeviceFilter, NavPage, SettingsTab, ZireaelApp};
 
@@ -209,9 +209,16 @@ impl ZireaelApp {
                 );
             }
 
+            let dark_mode = theme.name == "dark";
             let mut lan_col = div().flex().flex_col().gap(px(10.0)).w_full();
             for (idx, peer) in self.lan_peers.iter().enumerate() {
                 let peer_id_fmt = format_device_id(&peer.device_id);
+                let peer_os = OsKind::detect(
+                    &peer.os_kind,
+                    &peer.hostname,
+                    &peer.device_id,
+                    &self.settings.device_id,
+                );
                 let profile_ctrl = ConnectionProfile {
                     name: peer.hostname.clone(),
                     peer_id: peer.device_id.clone(),
@@ -223,6 +230,7 @@ impl ZireaelApp {
                     peer_fp: String::new(),
                     favorite: false,
                     last_connected_ms: 0,
+                    os_kind: peer_os.as_str().to_owned(),
                 };
                 let profile_file = profile_ctrl.clone();
                 let card = bento_card(&theme)
@@ -239,12 +247,12 @@ impl ZireaelApp {
                             .items_center()
                             .gap(px(14.0))
                             .min_w_0()
-                            .child(icon_badge(
-                                IconName::Network,
-                                theme.info.light_9,
-                                theme.info.base,
-                                38.0,
-                            ))
+                            .child(
+                                img(os_icon_render_image(peer_os, dark_mode))
+                                    .w(px(40.0))
+                                    .h(px(40.0))
+                                    .flex_none(),
+                            )
                             .child(
                                 div()
                                     .flex()
@@ -405,6 +413,14 @@ impl ZireaelApp {
             let dev_name_del = dev.name.clone();
             let is_selected = self.selected_device_key.as_deref() == Some(key.as_str());
 
+            let dev_os = OsKind::detect(
+                &dev.os_kind,
+                &dev.name,
+                &dev.peer_id,
+                &self.settings.device_id,
+            );
+            let dark_mode = theme.name == "dark";
+
             let card = bento_card(&theme)
                 .id(("dev-card", idx))
                 .py(px(14.0))
@@ -420,28 +436,12 @@ impl ZireaelApp {
                         .items_center()
                         .gap(px(14.0))
                         .min_w_0()
-                        .child(icon_badge(
-                            if is_direct {
-                                IconName::Network
-                            } else {
-                                IconName::Laptop
-                            },
-                            if is_direct {
-                                theme.info.light_9
-                            } else if online == Some(true) {
-                                theme.success.light_9
-                            } else {
-                                theme.neutral.hover
-                            },
-                            if is_direct {
-                                theme.info.base
-                            } else if online == Some(true) {
-                                theme.success.base
-                            } else {
-                                theme.neutral.text_3
-                            },
-                            38.0,
-                        ))
+                        .child(
+                            img(os_icon_render_image(dev_os, dark_mode))
+                                .w(px(40.0))
+                                .h(px(40.0))
+                                .flex_none(),
+                        )
                         .child(
                             div()
                                 .flex()

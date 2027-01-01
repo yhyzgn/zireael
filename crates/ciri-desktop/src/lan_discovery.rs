@@ -19,6 +19,7 @@ pub struct DiscoveredLanPeer {
     pub hostname: String,
     pub ip: String,
     pub listen_port: u16,
+    pub os_kind: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -33,6 +34,8 @@ enum LanPacket {
         device_id: String,
         hostname: String,
         listen_port: u16,
+        #[serde(default)]
+        os_kind: String,
     },
 }
 
@@ -50,6 +53,7 @@ fn encode_reply(device_id: &str, hostname: &str, listen_port: u16) -> Option<Vec
         device_id: normalize_device_id(device_id),
         hostname: hostname.chars().take(64).collect(),
         listen_port,
+        os_kind: crate::os_icon::OsKind::current().as_str().to_owned(),
     })
     .ok()
 }
@@ -143,6 +147,7 @@ pub async fn probe_lan_peers(
                             device_id,
                             hostname,
                             listen_port,
+                            os_kind,
                             ..
                         }) = parse_packet(&buf[..len])
                         else {
@@ -162,6 +167,7 @@ pub async fn probe_lan_peers(
                             },
                             ip,
                             listen_port,
+                            os_kind,
                         });
                     }
                     _ => break,
@@ -220,6 +226,7 @@ pub async fn probe_lan_peer_by_id(
                             device_id,
                             hostname,
                             listen_port,
+                            os_kind,
                             ..
                         }) = parse_packet(&buf[..len])
                         else {
@@ -237,6 +244,7 @@ pub async fn probe_lan_peer_by_id(
                                 },
                                 ip,
                                 listen_port,
+                                os_kind,
                             });
                         }
                     }
